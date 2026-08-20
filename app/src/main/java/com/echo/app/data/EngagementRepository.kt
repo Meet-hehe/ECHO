@@ -13,8 +13,8 @@ class EngagementRepository {
 
     suspend fun toggleLike(echoId: String, userId: String): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            // Check if liked
-            val existing = postgrest["likes"]
+            // Check if liked using the correct Phase 10.1 table
+            val existing = postgrest["echo_reactions"]
                 .select {
                     filter {
                         eq("echo_id", echoId)
@@ -25,7 +25,7 @@ class EngagementRepository {
 
             if (existing != null) {
                 // Unlike
-                postgrest["likes"].delete {
+                postgrest["echo_reactions"].delete {
                     filter {
                         eq("echo_id", echoId)
                         eq("user_id", userId)
@@ -35,7 +35,7 @@ class EngagementRepository {
             } else {
                 // Like
                 val like = Like(echoId = echoId, userId = userId)
-                postgrest["likes"].insert(like)
+                postgrest["echo_reactions"].insert(like)
                 Result.success(true)
             }
         } catch (e: Exception) {
