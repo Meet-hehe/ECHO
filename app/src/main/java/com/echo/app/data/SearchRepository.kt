@@ -25,7 +25,7 @@ class SearchRepository {
                 .decodeList<UserProfile>()
             Result.success(users)
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
         }
     }
 
@@ -42,7 +42,7 @@ class SearchRepository {
                 .decodeList<CloudEcho>()
             Result.success(echoes)
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
         }
     }
 
@@ -56,7 +56,16 @@ class SearchRepository {
                 .decodeList<UserProfile>()
             Result.success(users)
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
+        }
+    }
+
+    private fun mapSupabaseError(e: Exception): Exception {
+        val msg = e.message ?: ""
+        return when {
+            msg.contains("Unable to resolve host") || msg.contains("timeout") -> 
+                Exception("Network error.")
+            else -> Exception("Search failed.")
         }
     }
 }

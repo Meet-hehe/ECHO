@@ -8,5 +8,6 @@ data class MusicTrack(
     val title: String,
     val artist: String,
     val album: String? = null,
-    val artworkUrl: String? = null
+    val artworkUrl: String? = null,
+    val url: String? = null
 )

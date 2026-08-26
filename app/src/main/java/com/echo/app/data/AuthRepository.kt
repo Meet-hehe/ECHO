@@ -14,7 +14,7 @@ import kotlinx.serialization.json.put
 class AuthRepository {
     private val client = SupabaseClientProvider.getClient()
     private val auth = client.auth
-    private val userProfileRepository = UserProfileRepository()
+    private val userProfileRepository = UserProfileRepository.getInstance()
 
     suspend fun signUp(email: String, password: String, username: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
@@ -70,15 +70,31 @@ class AuthRepository {
         }
     }
 
-    suspend fun signOut(): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun signOut(context: android.content.Context): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             // Clear push tokens before signing out
             PushNotificationManager.clearTokensOnLogout()
             
             auth.signOut()
+            
+            // Clear local caches
+            userProfileRepository.clearCache()
+            EchoRepository.getInstance(context).clearSession()
+            
             Result.success(Unit)
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
+        }
+    }
+
+    private fun mapSupabaseError(e: Exception): Exception {
+        val msg = e.message ?: ""
+        return when {
+            msg.contains("Invalid login credentials") -> Exception("Incorrect email or password.")
+            msg.contains("Email not confirmed") -> Exception("Please confirm your email address.")
+            msg.contains("User already registered") -> Exception("An account with this email already exists.")
+            msg.contains("timeout") || msg.contains("Unable to resolve host") -> Exception("Network error. Please try again.")
+            else -> Exception("Authentication failed. Please try again.")
         }
     }
 

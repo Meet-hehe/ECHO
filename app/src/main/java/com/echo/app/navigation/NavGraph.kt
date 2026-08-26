@@ -14,7 +14,12 @@ import com.echo.app.features.chat.ChatListScreen
 import com.echo.app.features.discover.EchoDetailScreen
 import com.echo.app.features.onboarding.OnboardingScreen
 import com.echo.app.features.onboarding.SplashScreen
+import com.echo.app.features.profile.BlockedUsersScreen
 import com.echo.app.features.profile.EditProfileScreen
+import com.echo.app.features.profile.FollowListScreen
+import com.echo.app.features.profile.FollowListType
+import com.echo.app.features.profile.FollowRequestsScreen
+import com.echo.app.features.profile.NotificationPreferencesScreen
 import com.echo.app.features.profile.ProfileScreen
 import com.echo.app.features.profile.SettingsScreen
 import com.echo.app.features.search.SearchScreen
@@ -83,11 +88,29 @@ fun NavGraph(navController: NavHostController) {
                 },
                 onEditProfileClick = {
                     navController.navigate(Screen.EditProfile.route)
+                },
+                onBlockedUsersClick = {
+                    navController.navigate(Screen.BlockedUsers.route)
+                },
+                onNotificationPrefsClick = {
+                    navController.navigate(Screen.NotificationPrefs.route)
+                },
+                onFollowRequestsClick = {
+                    navController.navigate(Screen.FollowRequests.route)
                 }
             )
         }
         composable(Screen.EditProfile.route) {
             EditProfileScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Screen.BlockedUsers.route) {
+            BlockedUsersScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Screen.NotificationPrefs.route) {
+            NotificationPreferencesScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Screen.FollowRequests.route) {
+            FollowRequestsScreen(onBack = { navController.popBackStack() })
         }
         composable(Screen.Search.route) {
             SearchScreen(
@@ -139,6 +162,12 @@ fun NavGraph(navController: NavHostController) {
                 onEchoClick = { echoId ->
                     navController.navigate(Screen.EchoDetail.createRoute(echoId))
                 },
+                onFollowersClick = { targetId ->
+                    navController.navigate(Screen.Followers.createRoute(targetId))
+                },
+                onFollowingClick = { targetId ->
+                    navController.navigate(Screen.Following.createRoute(targetId))
+                },
                 onMessageClick = { roomId: String, otherId: String, name: String ->
                     navController.navigate(Screen.ChatDetail.createRoute(roomId, otherId, name))
                 },
@@ -156,6 +185,34 @@ fun NavGraph(navController: NavHostController) {
                 onUserClick = { userId ->
                     navController.navigate(Screen.UserProfile.createRoute(userId))
                 }
+            )
+        }
+        composable(
+            route = Screen.Followers.route,
+            arguments = listOf(navArgument("userId") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val userId = backStackEntry.arguments?.getString("userId") ?: ""
+            FollowListScreen(
+                userId = userId,
+                type = FollowListType.FOLLOWERS,
+                onUserClick = { targetId ->
+                    navController.navigate(Screen.UserProfile.createRoute(targetId))
+                },
+                onBack = { navController.popBackStack() }
+            )
+        }
+        composable(
+            route = Screen.Following.route,
+            arguments = listOf(navArgument("userId") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val userId = backStackEntry.arguments?.getString("userId") ?: ""
+            FollowListScreen(
+                userId = userId,
+                type = FollowListType.FOLLOWING,
+                onUserClick = { targetId ->
+                    navController.navigate(Screen.UserProfile.createRoute(targetId))
+                },
+                onBack = { navController.popBackStack() }
             )
         }
     }

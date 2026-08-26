@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.*
@@ -29,9 +30,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.CachePolicy
 import com.echo.app.data.*
-import com.echo.app.ui.theme.Border
-import com.echo.app.ui.theme.SurfaceSecondary
-import com.echo.app.ui.theme.TextMuted
+import com.echo.app.ui.theme.*
 import com.echo.app.utils.TimeUtils
 import kotlinx.coroutines.launch
 
@@ -61,19 +60,47 @@ fun ActivityScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.background,
+            tonalElevation = 0.dp
         ) {
-            Text(
-                text = "ACTIVITY",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
-            )
-            IconButton(onClick = onMessagesClick) {
-                Icon(Icons.Default.Chat, contentDescription = "Messages")
+            Row(
+                modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "ACTIVITY",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(onClick = onMessagesClick) {
+                    Icon(Icons.Default.Chat, contentDescription = "Messages")
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.End
+        ) {
+            if (notifications.any { !it.isRead }) {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            currentUser?.id?.let {
+                                val result = notificationRepository.markAllAsRead(it)
+                                if (result.isSuccess) {
+                                    notifications = notifications.map { it.copy(isRead = true) }
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text("Mark all as read", style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
 
@@ -90,15 +117,22 @@ fun ActivityScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 32.dp)
             ) {
-                items(notifications) { notification ->
+                items(notifications, key = { it.id ?: it.hashCode() }) { notification ->
                     NotificationItem(
                         notification = notification,
                         onClick = {
                             scope.launch {
-                                notification.id?.let { notificationRepository.markAsRead(it) }
+                                if (!notification.isRead) {
+                                    notification.id?.let { id ->
+                                        notificationRepository.markAsRead(id)
+                                        notifications = notifications.map { 
+                                            if (it.id == id) it.copy(isRead = true) else it
+                                        }
+                                    }
+                                }
                                 
                                 when (notification.type) {
-                                    NotificationType.LIKE, NotificationType.COMMENT -> {
+                                    NotificationType.LIKE, NotificationType.COMMENT, NotificationType.REACTION, NotificationType.NEARBY_ECHO -> {
                                         notification.echoId?.let { onEchoClick(it) }
                                     }
                                     NotificationType.FOLLOW -> {
@@ -137,7 +171,7 @@ fun NotificationItem(
             .fillMaxWidth()
             .clickable { onClick() }
             .background(if (notification.isRead) Color.Transparent else MaterialTheme.colorScheme.primary.copy(alpha = 0.05f))
-            .padding(16.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Actor Avatar
@@ -176,17 +210,19 @@ fun NotificationItem(
             ) {
                 Icon(
                     imageVector = when (notification.type) {
-                        NotificationType.LIKE -> Icons.Default.Favorite
+                        NotificationType.LIKE, NotificationType.REACTION -> Icons.Default.Favorite
                         NotificationType.COMMENT -> Icons.Default.ChatBubble
                         NotificationType.FOLLOW -> Icons.Default.PersonAdd
                         NotificationType.MESSAGE -> Icons.Default.Chat
+                        NotificationType.NEARBY_ECHO -> Icons.Default.Explore
                     },
                     contentDescription = null,
                     tint = when (notification.type) {
-                        NotificationType.LIKE -> Color.Red
+                        NotificationType.LIKE, NotificationType.REACTION -> AccentPrimary
                         NotificationType.COMMENT -> Color.Cyan
-                        NotificationType.FOLLOW -> MaterialTheme.colorScheme.primary
-                        NotificationType.MESSAGE -> Color.Green
+                        NotificationType.FOLLOW -> AccentPrimary
+                        NotificationType.MESSAGE -> Success
+                        NotificationType.NEARBY_ECHO -> AccentSecondary
                     },
                     modifier = Modifier.size(12.dp)
                 )
@@ -204,10 +240,11 @@ fun NotificationItem(
                 append(" ")
                 append(
                     when (notification.type) {
-                        NotificationType.LIKE -> "liked your Echo"
+                        NotificationType.LIKE, NotificationType.REACTION -> "liked your Echo"
                         NotificationType.COMMENT -> "commented: \"${notification.comment?.content ?: ""}\""
                         NotificationType.FOLLOW -> "started following you"
                         NotificationType.MESSAGE -> "sent you a message"
+                        NotificationType.NEARBY_ECHO -> "posted a new Echo nearby"
                     }
                 )
             }

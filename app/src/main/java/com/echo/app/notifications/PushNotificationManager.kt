@@ -41,10 +41,16 @@ object PushNotificationManager {
     }
 
     suspend fun clearTokensOnLogout() {
-        val result = repository.removeAllTokensForCurrentUser()
-
-        if (result.isSuccess) {
-            Log.d("PushManager", "Tokens cleared on logout")
+        try {
+            val token = FirebaseMessaging.getInstance().token.await()
+            val result = repository.removeToken(token)
+            if (result.isSuccess) {
+                Log.d("PushManager", "Current device token cleared on logout")
+            }
+        } catch (e: Exception) {
+            Log.e("PushManager", "Failed to clear current token: ${e.message}")
+            // Fallback: remove all just in case, but keep it safe
+            repository.removeAllTokensForCurrentUser()
         }
     }
 

@@ -2,6 +2,7 @@ package com.echo.app.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -22,6 +23,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.echo.app.data.AuthRepository
+import com.echo.app.data.ChatRepository
 import com.echo.app.data.NotificationRepository
 import com.echo.app.features.activity.ActivityScreen
 import com.echo.app.features.discover.DiscoverScreen
@@ -46,9 +48,11 @@ fun MainScreen(rootNavController: NavHostController) {
     val navController = rememberNavController()
     val authRepository = remember { AuthRepository() }
     val notificationRepository = remember { NotificationRepository() }
+    val chatRepository = remember { ChatRepository() }
     val currentUser = remember { authRepository.getCurrentUser() }
     
-    var unreadCount by remember { mutableLongStateOf(0) }
+    var unreadActivityCount by remember { mutableLongStateOf(0) }
+    var unreadMessageCount by remember { mutableLongStateOf(0) }
 
     val navItems = listOf(
         BottomNavItem.Map,
@@ -60,7 +64,17 @@ fun MainScreen(rootNavController: NavHostController) {
 
     LaunchedEffect(currentUser) {
         while(currentUser != null) {
-            unreadCount = notificationRepository.getUnreadCount(currentUser.id)
+            unreadActivityCount = notificationRepository.getUnreadCount(currentUser.id)
+            
+            // For messages, we check rooms and sum unread
+            val roomsResult = chatRepository.getRooms(currentUser.id)
+            if (roomsResult.isSuccess) {
+                unreadMessageCount = roomsResult.getOrNull()?.count { room ->
+                    val lastMsg = room.lastMessages.firstOrNull()
+                    lastMsg != null && lastMsg.senderId != currentUser.id && lastMsg.readAt == null
+                }?.toLong() ?: 0
+            }
+            
             delay(10000)
         }
     }
@@ -68,11 +82,11 @@ fun MainScreen(rootNavController: NavHostController) {
     Scaffold(
         bottomBar = {
             Column {
-                HorizontalDivider(color = Border.copy(alpha = 0.5f), thickness = 0.5.dp)
+                HorizontalDivider(color = Border.copy(alpha = 0.2f), thickness = 0.5.dp)
                 NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                    containerColor = MaterialTheme.colorScheme.background,
                     tonalElevation = 0.dp,
-                    modifier = Modifier.height(80.dp)
+                    modifier = Modifier.height(84.dp)
                 ) {
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
                     val currentDestination = navBackStackEntry?.destination
@@ -90,12 +104,16 @@ fun MainScreen(rootNavController: NavHostController) {
                             icon = { 
                                 BadgedBox(
                                     badge = {
-                                        if (item is BottomNavItem.Activity && unreadCount > 0) {
+                                        val count = when (item) {
+                                            is BottomNavItem.Activity -> unreadActivityCount + unreadMessageCount
+                                            else -> 0
+                                        }
+                                        if (count > 0) {
                                             Badge(
                                                 containerColor = MaterialTheme.colorScheme.primary,
                                                 contentColor = Color.White
                                             ) {
-                                                Text(if (unreadCount > 9) "9+" else unreadCount.toString())
+                                                Text(if (count > 9) "9+" else count.toString())
                                             }
                                         }
                                     }
@@ -145,7 +163,7 @@ fun MainScreen(rootNavController: NavHostController) {
         NavHost(
             navController = navController,
             startDestination = Screen.Map.route,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier.padding(innerPadding).background(MaterialTheme.colorScheme.background)
         ) {
             composable(Screen.Map.route) { 
                 MapScreen(
@@ -201,6 +219,12 @@ fun MainScreen(rootNavController: NavHostController) {
                     },
                     onEchoClick = { echoId ->
                         rootNavController.navigate(Screen.EchoDetail.createRoute(echoId))
+                    },
+                    onFollowersClick = { targetId ->
+                        rootNavController.navigate(Screen.Followers.createRoute(targetId))
+                    },
+                    onFollowingClick = { targetId ->
+                        rootNavController.navigate(Screen.Following.createRoute(targetId))
                     },
                     onMessageClick = { roomId, otherId, name ->
                         rootNavController.navigate(Screen.ChatDetail.createRoute(roomId, otherId, name))

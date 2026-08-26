@@ -29,6 +29,7 @@ import com.echo.app.ui.theme.AccentPrimary
 import com.echo.app.ui.theme.Border
 import com.echo.app.ui.theme.SurfaceSecondary
 import com.echo.app.ui.theme.TextMuted
+import com.echo.app.ui.theme.TextPrimary
 import com.echo.app.utils.TimeUtils
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -44,16 +45,38 @@ fun ChatDetailScreen(
     val scope = rememberCoroutineScope()
     val authRepository = remember { AuthRepository() }
     val chatRepository = remember { ChatRepository() }
-    val userProfileRepository = remember { UserProfileRepository() }
+    val userProfileRepository = remember { UserProfileRepository.getInstance() }
     val currentUser = remember { authRepository.getCurrentUser() }
     
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var newMessageText by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     var otherUserProfile by remember { mutableStateOf<UserProfile?>(null) }
     
     val listState = rememberLazyListState()
+
+    fun loadMessages() {
+        if (roomId.isBlank()) return
+        scope.launch {
+            isLoading = true
+            errorMessage = null
+            val result = chatRepository.getMessages(roomId)
+            if (result.isSuccess) {
+                messages = result.getOrNull() ?: emptyList()
+                if (currentUser != null) {
+                    chatRepository.markMessagesAsRead(roomId, currentUser.id)
+                }
+            } else {
+                val error = result.exceptionOrNull()
+                if (error !is kotlinx.coroutines.CancellationException) {
+                    errorMessage = error?.message ?: "Failed to load messages"
+                }
+            }
+            isLoading = false
+        }
+    }
 
     LaunchedEffect(roomId, otherUserId) {
         if (roomId.isBlank()) {
@@ -67,22 +90,31 @@ fun ChatDetailScreen(
             otherUserProfile = profileResult.getOrNull()
         }
 
-        // Initial fetch messages
-        isLoading = true
-        val result = chatRepository.getMessages(roomId)
-        if (result.isSuccess) {
-            messages = result.getOrNull() ?: emptyList()
-        }
-        isLoading = false
+        loadMessages()
         
         // Subscribe to real-time
-        chatRepository.subscribeToMessages(roomId).collectLatest { msg ->
-            if (msg.roomId == roomId) {
-                if (msg.content == "DELETED_MESSAGE_MARKER") {
-                    messages = messages.filter { it.id != msg.id }
-                } else if (!messages.any { it.id == msg.id }) {
-                    messages = (messages + msg).distinctBy { it.id }.sortedBy { it.createdAt }
+        scope.launch {
+            chatRepository.subscribeToMessages(roomId).collect { msg ->
+                if (msg.roomId == roomId && msg.id != null) {
+                    if (msg.content == "DELETED_MESSAGE_MARKER") {
+                        messages = messages.filter { it.id != msg.id }
+                    } else if (!messages.any { it.id == msg.id }) {
+                        messages = (messages + msg).distinctBy { it.id }.sortedBy { it.createdAt }
+                        if (currentUser != null && msg.senderId != currentUser.id) {
+                            chatRepository.markMessagesAsRead(roomId, currentUser.id)
+                        }
+                    }
                 }
+            }
+        }
+    }
+
+    DisposableEffect(roomId) {
+        onDispose {
+            // Use AuthRepository's internal client scope or just a background scope
+            // For now, scope.launch with NonCancellable is safer than GlobalScope
+            scope.launch {
+                chatRepository.unsubscribeFromMessages(roomId)
             }
         }
     }
@@ -161,6 +193,16 @@ fun ChatDetailScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 }
+            } else if (errorMessage != null) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(errorMessage!!, color = TextMuted)
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(onClick = { loadMessages() }) {
+                            Text("Retry")
+                        }
+                    }
+                }
             } else {
                 if (messages.isEmpty()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -213,7 +255,7 @@ fun ChatDetailScreen(
                         newMessageText = ""
                         isSending = true
                         scope.launch {
-                            val result = chatRepository.sendMessage(roomId, currentUser.id, content)
+                            val result = chatRepository.sendMessage(roomId, currentUser.id, otherUserId, content)
                             if (result.isSuccess) {
                                 val sentMsg = result.getOrNull()
                                 if (sentMsg != null) {
@@ -281,9 +323,9 @@ fun MessageBubble(message: ChatMessage, isFromMe: Boolean, onDelete: () -> Unit)
                 }
             ) {
                 Text(
-                    text = if (message.content == "DELETED_MESSAGE_MARKER") "[Message deleted]" else message.content,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    color = if (isFromMe) Color.White else MaterialTheme.colorScheme.onSurface,
+                    text = if (message.content == "DELETED_MESSAGE_MARKER") "[Message deleted]" else (message.content ?: ""),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    color = if (isFromMe) Color.White else TextPrimary,
                     style = if (message.content == "DELETED_MESSAGE_MARKER") MaterialTheme.typography.bodySmall.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic) else MaterialTheme.typography.bodyLarge
                 )
             }
@@ -302,8 +344,12 @@ fun MessageBubble(message: ChatMessage, isFromMe: Boolean, onDelete: () -> Unit)
             }
         }
         
+        val timeText = remember(message.createdAt) {
+            message.createdAt?.let { TimeUtils.getRelativeTimeSpanString(it) } ?: ""
+        }
+        
         Text(
-            text = TimeUtils.getRelativeTimeSpanString(message.createdAt),
+            text = timeText,
             style = MaterialTheme.typography.labelSmall,
             color = TextMuted,
             modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp)

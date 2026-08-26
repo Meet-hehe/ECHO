@@ -26,11 +26,15 @@ data class Echo(
     // Carousel support
     val mediaItems: List<EchoMediaItem> = emptyList(),
     // Music info
-    val musicId: String? = null,
+    val musicTrackId: String? = null,
+    val musicProvider: String? = null,
     val musicTitle: String? = null,
     val musicArtist: String? = null,
-    val musicAlbum: String? = null,
-    val musicArtwork: String? = null,
+    val musicArtworkUrl: String? = null,
+    val musicUrl: String? = null,
+    val musicSourceType: String? = null, // LOCAL or SEARCH
+    val musicClipStartMs: Long? = null,
+    val musicClipEndMs: Long? = null,
     // Location info
     val locationName: String? = null,
     val latitude: Double? = null,

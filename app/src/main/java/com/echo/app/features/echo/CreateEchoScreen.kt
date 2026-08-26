@@ -11,7 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -31,12 +30,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.echo.app.data.*
 import com.echo.app.ui.theme.Border
 import com.echo.app.ui.theme.SurfaceSecondary
 import com.echo.app.ui.theme.TextMuted
+import com.echo.app.utils.MediaType
+import com.echo.app.utils.MediaValidator
+import com.echo.app.utils.ValidationResult
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -48,37 +51,106 @@ fun CreateEchoScreen(onPostSuccess: () -> Unit) {
     val scope = rememberCoroutineScope()
     val repository = remember { EchoRepository.getInstance(context) }
     val authRepository = remember { AuthRepository() }
+    val libraryRepository = remember { MusicLibraryRepository() }
+    val userProfileRepository = remember { UserProfileRepository.getInstance() }
     val locationRepository = remember { LocationRepository(context) }
     val snackbarHostState = remember { SnackbarHostState() }
     
+    val userProfile by userProfileRepository.userProfile.collectAsState()
+    val currentUser = remember { authRepository.getCurrentUser() }
+
+    LaunchedEffect(currentUser) {
+        currentUser?.id?.let { userProfileRepository.fetchProfile(it) }
+    }
+    
     var caption by remember { mutableStateOf("") }
     var selectedMediaUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var selectedMusic by remember { mutableStateOf<MusicTrack?>(null) }
-    var selectedLocation by remember { mutableStateOf<EchoLocation?>(null) }
     
+    // Music State
+    var musicSourceType by remember { mutableStateOf<String?>(null) } // LOCAL or SEARCH
+    var musicProvider by remember { mutableStateOf<String?>(null) }
+    var musicTrackId by remember { mutableStateOf<String?>(null) }
+    var musicUrl by remember { mutableStateOf<String?>(null) }
+    var musicTitle by remember { mutableStateOf<String?>(null) }
+    var musicArtist by remember { mutableStateOf<String?>(null) }
+    var musicArtworkUrl by remember { mutableStateOf<String?>(null) }
+    var musicClipStartMs by remember { mutableStateOf<Long?>(null) }
+    var musicClipEndMs by remember { mutableStateOf<Long?>(null) }
+    var localAudioUri by remember { mutableStateOf<Uri?>(null) }
+
+    // UI Sheets State
+    var showMusicSelection by remember { mutableStateOf(false) }
+    var showMusicSearch by remember { mutableStateOf(false) }
+    var showClipSelector by remember { mutableStateOf(false) }
+    var pendingTrack by remember { mutableStateOf<MusicSearchResult?>(null) }
+    var pendingLocalAudio by remember { mutableStateOf<Pair<Uri, Long>?>(null) } // Uri, Duration
+
+    var selectedLocation by remember { mutableStateOf<EchoLocation?>(null) }
     var isPosting by remember { mutableStateOf(false) }
     var postingStep by remember { mutableStateOf("") }
     var uploadProgress by remember { mutableStateOf(0f) }
     var isGettingLocation by remember { mutableStateOf(false) }
-    var showMusicPicker by remember { mutableStateOf(false) }
     
     val scrollState = rememberScrollState()
-    val currentUser = remember { authRepository.getCurrentUser() }
+
+    // Local Audio Picker
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+        onResult = { uri ->
+            if (uri != null) {
+                // Validate Audio
+                val validation = MediaValidator.validate(context, uri, MediaType.AUDIO)
+                if (validation is ValidationResult.Error) {
+                    scope.launch { snackbarHostState.showSnackbar(validation.message) }
+                    return@rememberLauncherForActivityResult
+                }
+
+                // Extract metadata and open clip selector
+                try {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    retriever.setDataSource(context, uri)
+                    val duration = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L
+                    val title = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE) ?: "Unknown Track"
+                    val artist = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: "Local File"
+                    retriever.release()
+
+                    musicTitle = title
+                    musicArtist = artist
+                    pendingLocalAudio = uri to duration
+                    showClipSelector = true
+                } catch (e: Exception) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Error reading audio file")
+                    }
+                }
+            }
+        }
+    )
 
     // Photo Picker
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
         onResult = { uris ->
             if (uris.isNotEmpty()) {
+                val validatedUris = mutableListOf<Uri>()
                 uris.forEach { uri ->
-                    try {
-                        context.contentResolver.takePersistableUriPermission(
-                            uri,
-                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        )
-                    } catch (e: Exception) {}
+                    val isVideo = context.contentResolver.getType(uri)?.contains("video") == true
+                    val type = if (isVideo) MediaType.ECHO_VIDEO else MediaType.ECHO_IMAGE
+                    
+                    val validation = MediaValidator.validate(context, uri, type)
+                    if (validation is ValidationResult.Success) {
+                        try {
+                            context.contentResolver.takePersistableUriPermission(
+                                uri,
+                                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                            validatedUris.add(uri)
+                        } catch (e: Exception) {}
+                    } else if (validation is ValidationResult.Error) {
+                        scope.launch { snackbarHostState.showSnackbar(validation.message) }
+                    }
                 }
-                selectedMediaUris = (selectedMediaUris + uris).distinct().take(10)
+                selectedMediaUris = (selectedMediaUris + validatedUris).distinct().take(10)
             }
         }
     )
@@ -113,27 +185,30 @@ fun CreateEchoScreen(onPostSuccess: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(16.dp)
+                .statusBarsPadding()
+                .padding(20.dp)
         ) {
             Text(
                 text = "CREATE ECHO",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 24.dp)
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                letterSpacing = 2.sp,
+                modifier = Modifier.padding(bottom = 32.dp)
             )
 
             // Media Selection
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(320.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .height(340.dp)
+                    .clip(MaterialTheme.shapes.extraLarge)
                     .background(
                         brush = Brush.verticalGradient(
-                            colors = listOf(SurfaceSecondary, MaterialTheme.colorScheme.primary.copy(alpha = 0.1f))
+                            colors = listOf(SurfaceSecondary, MaterialTheme.colorScheme.primary.copy(alpha = 0.05f))
                         )
                     )
-                    .border(1.dp, Border.copy(alpha = 0.3f), RoundedCornerShape(24.dp))
+                    .border(1.dp, Border.copy(alpha = 0.3f), MaterialTheme.shapes.extraLarge)
                     .clickable {
                         photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     },
@@ -148,7 +223,6 @@ fun CreateEchoScreen(onPostSuccess: () -> Unit) {
                     }
                 } else {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        // Horizontal Preview List
                         LazyRow(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(12.dp),
@@ -167,8 +241,6 @@ fun CreateEchoScreen(onPostSuccess: () -> Unit) {
                                     if (isVideo) {
                                         Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(48.dp).align(Alignment.Center), tint = Color.White.copy(alpha = 0.8f))
                                     }
-                                    
-                                    // Remove individual item
                                     IconButton(
                                         onClick = { selectedMediaUris = selectedMediaUris.filter { it != uri } },
                                         modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape).size(24.dp)
@@ -177,7 +249,6 @@ fun CreateEchoScreen(onPostSuccess: () -> Unit) {
                                     }
                                 }
                             }
-                            
                             if (selectedMediaUris.size < 10) {
                                 item {
                                     Box(
@@ -201,13 +272,23 @@ fun CreateEchoScreen(onPostSuccess: () -> Unit) {
             Spacer(modifier = Modifier.height(24.dp))
 
             // Music Section
+            val isMusicSelected = musicUrl != null || localAudioUri != null
             CreateSection(
                 icon = Icons.Default.MusicNote,
-                title = if (selectedMusic == null) "Add Music" else selectedMusic!!.title,
-                subtitle = if (selectedMusic == null) "Choose a soundtrack for this moment" else selectedMusic!!.artist,
-                isSelected = selectedMusic != null,
-                onAction = { showMusicPicker = true },
-                onRemove = { selectedMusic = null }
+                title = if (!isMusicSelected) "Add Music" else musicTitle ?: "Audio Track",
+                subtitle = if (!isMusicSelected) "Choose a soundtrack for this moment" else musicArtist ?: "Selected Clip",
+                isSelected = isMusicSelected,
+                onAction = { showMusicSelection = true },
+                onRemove = { 
+                    musicUrl = null
+                    localAudioUri = null
+                    musicSourceType = null
+                    musicTitle = null
+                    musicArtist = null
+                    musicArtworkUrl = null
+                    musicClipStartMs = null
+                    musicClipEndMs = null
+                }
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -270,18 +351,27 @@ fun CreateEchoScreen(onPostSuccess: () -> Unit) {
                 onClick = {
                     if (selectedMediaUris.isEmpty()) return@Button
                     
+                    val username = userProfile?.displayName ?: userProfile?.username ?: currentUser?.userMetadata?.get("username")?.toString() ?: "User"
+                    val avatarUrl = userProfile?.avatarUrl ?: currentUser?.userMetadata?.get("avatar_url")?.toString()
+
                     val newEcho = Echo(
                         id = UUID.randomUUID().toString(),
                         userId = currentUser?.id,
-                        username = currentUser?.userMetadata?.get("username")?.toString() ?: "User",
+                        username = username,
                         userHandle = "@user",
-                        mediaUri = "", // Will be set by repository using first item
+                        avatarUri = avatarUrl,
+                        mediaUri = "", // Will be set by repository
                         mediaType = EchoMediaType.IMAGE, // Placeholder
                         caption = caption,
-                        musicId = selectedMusic?.id,
-                        musicTitle = selectedMusic?.title,
-                        musicArtist = selectedMusic?.artist,
-                        musicAlbum = selectedMusic?.album,
+                        musicTrackId = musicTrackId,
+                        musicProvider = musicProvider,
+                        musicTitle = musicTitle,
+                        musicArtist = musicArtist,
+                        musicArtworkUrl = musicArtworkUrl,
+                        musicUrl = musicUrl,
+                        musicSourceType = musicSourceType,
+                        musicClipStartMs = musicClipStartMs,
+                        musicClipEndMs = musicClipEndMs,
                         locationName = selectedLocation?.name,
                         latitude = selectedLocation?.latitude,
                         longitude = selectedLocation?.longitude,
@@ -298,10 +388,15 @@ fun CreateEchoScreen(onPostSuccess: () -> Unit) {
                             return@launch
                         }
                         
-                        val result = repository.addMultiMediaEcho(newEcho, selectedMediaUris, onProgress = { progress ->
-                            uploadProgress = progress
-                            postingStep = if (progress < 1f) "Uploading... ${(progress * 100).toInt()}%" else "Finishing..."
-                        })
+                        val result = repository.addMultiMediaEcho(
+                            newEcho, 
+                            selectedMediaUris, 
+                            audioUri = localAudioUri,
+                            onProgress = { progress ->
+                                uploadProgress = progress
+                                postingStep = if (progress < 1f) "Uploading... ${(progress * 100).toInt()}%" else "Finishing..."
+                            }
+                        )
 
                         if (result.isSuccess) {
                             postingStep = "Posted!"
@@ -335,14 +430,90 @@ fun CreateEchoScreen(onPostSuccess: () -> Unit) {
             Spacer(modifier = Modifier.height(48.dp))
         }
 
-        if (showMusicPicker) {
-            MusicPickerSheet(
-                onDismiss = { showMusicPicker = false },
-                onSelect = { 
-                    selectedMusic = it
-                    showMusicPicker = false
+        // --- Music Sheets ---
+        if (showMusicSelection) {
+            MusicSelectionSheet(
+                onDismiss = { showMusicSelection = false },
+                onSearchMusic = {
+                    showMusicSelection = false
+                    showMusicSearch = true
+                },
+                onUploadAudio = {
+                    showMusicSelection = false
+                    audioPickerLauncher.launch("audio/*")
                 }
             )
+        }
+
+        if (showMusicSearch) {
+            MusicSearchSheet(
+                onDismiss = { showMusicSearch = false },
+                onUploadClick = {
+                    showMusicSearch = false
+                    audioPickerLauncher.launch("audio/*")
+                },
+                onSelectTrack = { track ->
+                    showMusicSearch = false
+                    pendingTrack = track
+                    musicTitle = track.title
+                    musicArtist = track.artist
+                    musicArtworkUrl = track.artworkUrl
+                    showClipSelector = true
+                }
+            )
+        }
+
+        if (showClipSelector) {
+            val trackToSelect = if (pendingTrack != null) {
+                pendingTrack!!
+            } else if (pendingLocalAudio != null) {
+                MusicSearchResult(
+                    provider = "LOCAL",
+                    trackId = "local_${System.currentTimeMillis()}",
+                    title = musicTitle ?: "Unknown",
+                    artist = musicArtist ?: "Local",
+                    album = null,
+                    artworkUrl = null,
+                    previewUrl = pendingLocalAudio!!.first.toString(),
+                    durationMs = pendingLocalAudio!!.second,
+                    isFullTrack = true
+                )
+            } else null
+
+            if (trackToSelect != null) {
+                MusicClipSelectorSheet(
+                    track = trackToSelect,
+                    onDismiss = { 
+                        showClipSelector = false 
+                        pendingTrack = null
+                        pendingLocalAudio = null
+                    },
+                    onAttach = { start, end ->
+                        musicClipStartMs = start
+                        musicClipEndMs = end
+                        
+                        val track = pendingTrack
+                        if (track != null) {
+                            musicSourceType = "SEARCH"
+                            musicUrl = track.previewUrl
+                            musicProvider = track.provider
+                            musicTrackId = track.trackId
+                            musicArtworkUrl = track.artworkUrl
+                            
+                            scope.launch {
+                                libraryRepository.addToRecent(track)
+                            }
+                        } else if (pendingLocalAudio != null) {
+                            musicSourceType = "LOCAL"
+                            musicProvider = "LOCAL"
+                            localAudioUri = pendingLocalAudio!!.first
+                        }
+                        showClipSelector = false
+                        pendingTrack = null
+                        pendingLocalAudio = null
+                    }
+                )
+            }
         }
 
         SnackbarHost(hostState = snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter))
@@ -381,68 +552,6 @@ fun CreateSection(
                     Icon(Icons.Default.Close, contentDescription = "Remove", tint = TextMuted, modifier = Modifier.size(20.dp))
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun MusicPickerSheet(onDismiss: () -> Unit, onSelect: (MusicTrack) -> Unit) {
-    val allSongs = MockMusicData.allSongs
-    var searchQuery by remember { mutableStateOf("") }
-    val filteredSongs = remember(searchQuery) {
-        if (searchQuery.isEmpty()) allSongs
-        else allSongs.filter { it.title.contains(searchQuery, ignoreCase = true) || it.artist.contains(searchQuery, ignoreCase = true) }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.background,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Border) }
-    ) {
-        Column(modifier = Modifier.fillMaxHeight(0.8f).padding(horizontal = 16.dp)) {
-            Text("Select Music", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 16.dp))
-            
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                placeholder = { Text("Search songs or artists...", color = TextMuted) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextMuted) },
-                shape = RoundedCornerShape(28.dp),
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = SurfaceSecondary,
-                    unfocusedContainerColor = SurfaceSecondary,
-                    unfocusedBorderColor = Border.copy(alpha = 0.3f)
-                )
-            )
-
-            LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-                items(filteredSongs) { song ->
-                    MusicTrackRow(song = song, onClick = { onSelect(song) })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun MusicTrackRow(song: MusicTrack, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(SurfaceSecondary),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-        }
-        Spacer(modifier = Modifier.width(16.dp))
-        Column {
-            Text(song.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-            Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
         }
     }
 }

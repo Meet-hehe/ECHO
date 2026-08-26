@@ -24,14 +24,28 @@ class ECHOFirebaseMessagingService : FirebaseMessagingService() {
         Log.d("FCM_Service", "Message received from: ${remoteMessage.from}")
         Log.d("FCM_Service", "Data payload: ${remoteMessage.data}")
 
-        val title = remoteMessage.notification?.title ?: remoteMessage.data["title"] ?: "ECHO"
-        val body = remoteMessage.notification?.body ?: remoteMessage.data["body"] ?: ""
-        
-        // Notification type for deep linking
-        val notificationType = remoteMessage.data["type"]
-        Log.d("FCM_Service", "Notification Type: $notificationType")
+        val data = remoteMessage.data
+        val type = data["type"]
+        val roomId = data["room_id"]
+        val echoId = data["echo_id"]
 
-        showNotification(title, body, remoteMessage.data)
+        // Foreground suppression logic
+        val activeRoute = MainActivity.currentRoute
+        val shouldSuppress = when (type) {
+            "MESSAGE" -> activeRoute?.contains("chat_detail") == true && activeRoute.contains(roomId ?: "none")
+            "LIKE", "COMMENT", "REACTION" -> activeRoute?.contains("echo_detail") == true && activeRoute.contains(echoId ?: "none")
+            else -> false
+        }
+
+        if (shouldSuppress) {
+            Log.d("FCM_Service", "Notification suppressed: user is currently viewing the relevant content.")
+            return
+        }
+
+        val title = remoteMessage.notification?.title ?: data["title"] ?: "ECHO"
+        val body = remoteMessage.notification?.body ?: data["body"] ?: ""
+        
+        showNotification(title, body, data)
     }
 
     private fun showNotification(title: String, message: String, data: Map<String, String> = emptyMap()) {
@@ -55,11 +69,13 @@ class ECHOFirebaseMessagingService : FirebaseMessagingService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val builder = NotificationCompat.Builder(this, "default_channel")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+        val channelId = if (data["type"] == "MESSAGE") "messages_channel" else "default_channel"
+
+        val builder = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_info) // Consider using a custom icon: R.drawable.ic_notification
             .setContentTitle(title)
             .setContentText(message)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(if (channelId == "messages_channel") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 

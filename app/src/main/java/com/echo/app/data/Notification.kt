@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class NotificationType {
-    LIKE, COMMENT, FOLLOW, MESSAGE
+    LIKE, COMMENT, FOLLOW, MESSAGE, REACTION, NEARBY_ECHO
 }
 
 @Serializable
@@ -24,6 +24,10 @@ data class Notification(
     val commentId: String? = null,
     @SerialName("room_id")
     val roomId: String? = null,
+    @SerialName("title")
+    val title: String? = null,
+    @SerialName("body")
+    val body: String? = null,
     @SerialName("is_read")
     val isRead: Boolean = false,
     @SerialName("created_at")
@@ -32,6 +36,6 @@ data class Notification(
     // Joined data
     @SerialName("profiles")
     val actorProfile: UserProfile? = null,
-    @SerialName("comments")
+    @SerialName("echo_comments")
     val comment: Comment? = null
 )

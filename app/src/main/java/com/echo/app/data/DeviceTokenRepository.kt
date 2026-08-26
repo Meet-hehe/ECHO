@@ -16,28 +16,14 @@ class DeviceTokenRepository {
 
     suspend fun upsertToken(token: String): Result<Unit> =
         withContext(Dispatchers.IO) {
-
-            Log.d("DeviceTokenRepo", "upsertToken() CALLED")
-
             try {
                 val user = auth.currentUserOrNull()
 
                 if (user == null) {
-                    Log.e("DeviceTokenRepo", "NO CURRENT USER")
                     return@withContext Result.failure(
                         Exception("Not logged in")
                     )
                 }
-
-                Log.d(
-                    "DeviceTokenRepo",
-                    "User ID: ${user.id}"
-                )
-
-                Log.d(
-                    "DeviceTokenRepo",
-                    "Token received: ${token.take(10)}..."
-                )
 
                 postgrest.rpc(
                     function = "register_device_token",
@@ -47,21 +33,33 @@ class DeviceTokenRepository {
                     }
                 )
 
-                Log.d(
-                    "DeviceTokenRepo",
-                    "RPC REGISTRATION SUCCESSFUL"
-                )
-
                 Result.success(Unit)
 
             } catch (e: Exception) {
+                Log.e("DeviceTokenRepo", "Token registration failed: ${e.message}")
+                Result.failure(mapSupabaseError(e))
+            }
+        }
 
-                Log.e(
-                    "DeviceTokenRepo",
-                    "INSERT FAILED: ${e.message}",
-                    e
-                )
+    private fun mapSupabaseError(e: Exception): Exception {
+        val msg = e.message ?: ""
+        return if (msg.contains("timeout") || msg.contains("Unable to resolve host")) {
+            Exception("Network error during push registration.")
+        } else {
+            Exception("Push registration failed.")
+        }
+    }
 
+    suspend fun removeToken(token: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            try {
+                postgrest["device_tokens"].delete {
+                    filter {
+                        eq("token", token)
+                    }
+                }
+                Result.success(Unit)
+            } catch (e: Exception) {
                 Result.failure(e)
             }
         }

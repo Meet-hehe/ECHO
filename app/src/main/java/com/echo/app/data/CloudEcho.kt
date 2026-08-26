@@ -19,16 +19,24 @@ data class CloudEcho(
     val mediaType: String,
     @SerialName("caption")
     val caption: String,
-    @SerialName("music_id")
-    val musicId: String? = null,
+    @SerialName("music_track_id")
+    val musicTrackId: String? = null,
+    @SerialName("music_provider")
+    val musicProvider: String? = null,
     @SerialName("music_title")
     val musicTitle: String? = null,
     @SerialName("music_artist")
     val musicArtist: String? = null,
-    @SerialName("music_album")
-    val musicAlbum: String? = null,
-    @SerialName("music_artwork")
-    val musicArtwork: String? = null,
+    @SerialName("music_artwork_url")
+    val musicArtworkUrl: String? = null,
+    @SerialName("music_url")
+    val musicUrl: String? = null,
+    @SerialName("music_source_type")
+    val musicSourceType: String? = null,
+    @SerialName("music_clip_start_ms")
+    val musicClipStartMs: Long? = null,
+    @SerialName("music_clip_end_ms")
+    val musicClipEndMs: Long? = null,
     @SerialName("location_name")
     val locationName: String? = null,
     @SerialName("latitude")

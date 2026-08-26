@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavHostController
@@ -24,11 +26,14 @@ import com.echo.app.data.SupabaseClientProvider
 import com.echo.app.navigation.NavGraph
 import com.echo.app.navigation.Screen
 import com.echo.app.notifications.PushNotificationManager
+import com.echo.app.ui.theme.Background
 import com.echo.app.ui.theme.ECHOTheme
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+
+import androidx.core.view.WindowCompat
 
 class MainActivity : ComponentActivity() {
 
@@ -48,29 +53,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val requestLocationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val fineGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] ?: false
+        val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] ?: false
+        
+        if (fineGranted || coarseGranted) {
+            Log.d("MainActivity", "Location permission granted (Fine: $fineGranted, Coarse: $coarseGranted)")
+            // LocationRepository will automatically pick this up on its next fetch
+        } else {
+            Log.w("MainActivity", "Location permission denied")
+        }
+    }
+
+    companion object {
+        var currentRoute: String? = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
+
         pendingNotificationIntent = intent
         askNotificationPermission()
+        askLocationPermission()
 
-        // Initialize Supabase Client and observe session status
-        try {
-            val client = SupabaseClientProvider.getClient()
-            
-            lifecycleScope.launch {
-                client.auth.sessionStatus.collectLatest { status ->
-                    Log.d("MainActivity", "Supabase Session Status: $status")
-                    if (status is SessionStatus.Authenticated) {
-                        PushNotificationManager.registerCurrentToken()
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-
-        enableEdgeToEdge()
+        // ... existing code ...
         setContent {
             ECHOTheme {
                 Surface(
@@ -81,9 +95,14 @@ class MainActivity : ComponentActivity() {
                     navController = currentNavController
                     
                     val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
-                    val currentRoute = navBackStackEntry?.destination?.route
+                    val route = navBackStackEntry?.destination?.route
+                    
+                    LaunchedEffect(route) {
+                        currentRoute = route
+                    }
 
                     NavGraph(navController = currentNavController)
+                    // ... existing code ...
 
                     // Process pending notification when the app is in a stable state
                     LaunchedEffect(currentRoute, pendingNotificationIntent) {
@@ -119,32 +138,37 @@ class MainActivity : ComponentActivity() {
         
         val type = intent.getStringExtra("type")
         val echoId = intent.getStringExtra("echo_id")
+        val roomId = intent.getStringExtra("room_id")
+        val actorId = intent.getStringExtra("actor_id")
         
-        Log.d("NotificationDeepLink", "Received Echo ID: $echoId")
-        Log.d("NotificationDeepLink", "Notification type: $type")
+        lifecycleScope.launch {
+            // Resolve target route
+            val targetRoute = when (type) {
+                "new_echo", "LIKE", "COMMENT", "REACTION" -> {
+                    if (!echoId.isNullOrEmpty()) Screen.EchoDetail.createRoute(echoId) else null
+                }
+                "FOLLOW" -> {
+                    if (!actorId.isNullOrEmpty()) Screen.UserProfile.createRoute(actorId) else null
+                }
+                "MESSAGE" -> {
+                    if (!roomId.isNullOrEmpty() && !actorId.isNullOrEmpty()) {
+                        // Try to get a real name if missing
+                        val name = com.echo.app.data.UserProfileRepository.getInstance()
+                            .getProfile(actorId).getOrNull()?.displayName ?: "User"
+                        Screen.ChatDetail.createRoute(roomId, actorId, name)
+                    } else Screen.ChatList.route
+                }
+                else -> null
+            }
 
-        // Prepare navigation based on type
-        val targetRoute = when (type) {
-            "new_echo" -> {
-                if (!echoId.isNullOrEmpty()) {
-                    Log.d("NotificationDeepLink", "Deep link target: EchoDetail")
-                    Screen.EchoDetail.createRoute(echoId)
-                } else {
-                    Log.w("NotificationDeepLink", "echo_id missing for new_echo type")
-                    null
+            if (targetRoute != null) {
+                Log.d("NotificationDeepLink", "Navigating to route: $targetRoute")
+                navController?.navigate(targetRoute) {
+                    popUpTo(Screen.Main.route) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
                 }
             }
-            else -> {
-                Log.d("NotificationDeepLink", "Unknown notification type or no deep link required")
-                null
-            }
-        }
-
-        if (targetRoute != null) {
-            Log.d("NotificationDeepLink", "Navigating to Echo: $echoId via route: $targetRoute")
-            navController?.navigate(targetRoute)
-        } else {
-            Log.d("NotificationDeepLink", "Safely opening main screen (default behavior)")
         }
     }
 
@@ -160,6 +184,20 @@ class MainActivity : ComponentActivity() {
                 // Directly ask for the permission
                 requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    private fun askLocationPermission() {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        if (!hasFine && !hasCoarse) {
+            requestLocationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
         }
     }
 }

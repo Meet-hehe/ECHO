@@ -76,7 +76,20 @@ class MediaStorageRepository(private val context: Context) {
             Result.success(MediaUploadResult(publicUrl, metadata))
         } catch (e: Exception) {
             Log.e("MediaStorageRepository", "Secure upload failed: ${e.message}", e)
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
+        }
+    }
+
+    private fun mapSupabaseError(e: Exception): Exception {
+        val msg = e.message ?: ""
+        return when {
+            msg.contains("Unable to resolve host") || msg.contains("timeout") -> 
+                Exception("Network error. Please check your internet connection.")
+            msg.contains("401") || msg.contains("JWT") -> 
+                Exception("Session expired. Please log in again.")
+            msg.contains("quota") || msg.contains("size") -> 
+                Exception("Media file is too large or storage quota exceeded.")
+            else -> Exception("Couldn't upload media. Please try again.")
         }
     }
 
@@ -84,6 +97,7 @@ class MediaStorageRepository(private val context: Context) {
         val type = context.contentResolver.getType(uri) ?: "application/octet-stream"
         
         if (type.startsWith("image/")) {
+            // ... existing image logic ...
             Log.d("MediaStorageRepository", "Optimizing image and extracting metadata: $uri")
             val compressed = compressImage(uri)
             
@@ -113,6 +127,27 @@ class MediaStorageRepository(private val context: Context) {
                 val metadata = MediaMetadata(
                     width = width,
                     height = height,
+                    durationMs = duration,
+                    sizeBytes = bytes.size.toLong(),
+                    mimeType = type
+                )
+                Pair(bytes, metadata)
+            } finally {
+                retriever.release()
+            }
+        } else if (type.startsWith("audio/")) {
+            Log.d("MediaStorageRepository", "Extracting audio metadata: $uri")
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } 
+                ?: throw Exception("Could not read audio file")
+            
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                
+                val metadata = MediaMetadata(
+                    width = null,
+                    height = null,
                     durationMs = duration,
                     sizeBytes = bytes.size.toLong(),
                     mimeType = type

@@ -9,7 +9,7 @@ object MockEchoData {
             mediaUri = "", // Placeholder
             mediaType = EchoMediaType.IMAGE,
             caption = "Late night walks hit different with this track.",
-            musicId = "e1",
+            musicTrackId = "e1",
             musicTitle = "Blinding Lights",
             musicArtist = "The Weeknd",
             locationName = "Central Park, NY",
@@ -24,7 +24,7 @@ object MockEchoData {
             mediaUri = "", // Placeholder
             mediaType = EchoMediaType.IMAGE,
             caption = "The energy here is insane!",
-            musicId = "h5",
+            musicTrackId = "h5",
             musicTitle = "Chaleya",
             musicArtist = "Anirudh Ravichander, Arijit Singh",
             locationName = "Shibuya Crossing",
@@ -39,7 +39,7 @@ object MockEchoData {
             mediaUri = "", // Placeholder
             mediaType = EchoMediaType.IMAGE,
             caption = "Classic view, classic tune.",
-            musicId = "e3",
+            musicTrackId = "e3",
             musicTitle = "Yellow",
             musicArtist = "Coldplay",
             locationName = "Golden Gate Bridge",
@@ -54,7 +54,7 @@ object MockEchoData {
             mediaUri = "", // Placeholder
             mediaType = EchoMediaType.IMAGE,
             caption = "History and music combined.",
-            musicId = "e6",
+            musicTrackId = "e6",
             musicTitle = "The Night We Met",
             musicArtist = "Lord Huron",
             locationName = "Berlin Wall",
@@ -69,7 +69,7 @@ object MockEchoData {
             mediaUri = "",
             mediaType = EchoMediaType.IMAGE,
             caption = "Found this hidden gem.",
-            musicId = "e4",
+            musicTrackId = "e4",
             musicTitle = "Until I Found You",
             musicArtist = "Stephen Sanchez",
             locationName = "Local Park",
@@ -84,7 +84,7 @@ object MockEchoData {
             mediaUri = "",
             mediaType = EchoMediaType.IMAGE,
             caption = "The skyline is glowing tonight.",
-            musicId = "e1",
+            musicTrackId = "e1",
             musicTitle = "Blinding Lights",
             musicArtist = "The Weeknd",
             locationName = "Downtown",

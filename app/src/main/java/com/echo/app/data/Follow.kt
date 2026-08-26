@@ -11,6 +11,11 @@ data class Follow(
     val followerId: String,
     @SerialName("following_id")
     val followingId: String,
+    @SerialName("status")
+    val status: String = "accepted", // 'pending' or 'accepted'
     @SerialName("created_at")
-    val createdAt: String? = null
+    val createdAt: String? = null,
+    // Join with profiles
+    @SerialName("profiles")
+    val followerProfile: UserProfile? = null
 )

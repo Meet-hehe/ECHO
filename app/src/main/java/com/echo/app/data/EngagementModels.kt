@@ -27,6 +27,8 @@ data class Comment(
     val content: String,
     @SerialName("created_at")
     val createdAt: String? = null,
+    @SerialName("updated_at")
+    val updatedAt: String? = null,
     // Join with profiles
     @SerialName("profiles")
     val authorProfile: UserProfile? = null

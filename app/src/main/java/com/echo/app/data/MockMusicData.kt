@@ -19,5 +19,7 @@ object MockMusicData {
         MusicTrack("e6", "The Night We Met", "Lord Huron", "Strange Trails")
     )
 
+    val sampleAudioUrl = "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3"
+
     val allSongs = hindiSongs + englishSongs
 }

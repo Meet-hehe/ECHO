@@ -40,13 +40,13 @@ class EngagementRepository {
             }
         } catch (e: Exception) {
             Log.e("EngagementRepository", "Error toggling like: ${e.message}")
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
         }
     }
 
     suspend fun getComments(echoId: String): Result<List<Comment>> = withContext(Dispatchers.IO) {
         try {
-            val comments = postgrest["comments"]
+            val comments = postgrest["echo_comments"]
                 .select(Columns.raw("*, profiles(*)")) {
                     filter {
                         eq("echo_id", echoId)
@@ -57,28 +57,30 @@ class EngagementRepository {
             Result.success(comments)
         } catch (e: Exception) {
             Log.e("EngagementRepository", "Error fetching comments: ${e.message}")
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
         }
     }
 
     suspend fun postComment(echoId: String, userId: String, content: String): Result<Comment> = withContext(Dispatchers.IO) {
         try {
+            Log.d("EngagementRepository", "Posting comment for Echo $echoId by User $userId")
             val comment = Comment(echoId = echoId, userId = userId, content = content)
-            val result = postgrest["comments"]
+            val result = postgrest["echo_comments"]
                 .insert(comment) {
                     select(Columns.raw("*, profiles(*)"))
                 }
                 .decodeSingle<Comment>()
+            Log.d("EngagementRepository", "Comment posted and decoded successfully: ${result.id}")
             Result.success(result)
         } catch (e: Exception) {
-            Log.e("EngagementRepository", "Error posting comment: ${e.message}")
-            Result.failure(e)
+            Log.e("EngagementRepository", "Error posting comment: ${e.message}", e)
+            Result.failure(mapSupabaseError(e))
         }
     }
 
     suspend fun deleteComment(commentId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            postgrest["comments"].delete {
+            postgrest["echo_comments"].delete {
                 filter {
                     eq("id", commentId)
                 }
@@ -86,7 +88,18 @@ class EngagementRepository {
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e("EngagementRepository", "Error deleting comment: ${e.message}")
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
+        }
+    }
+
+    private fun mapSupabaseError(e: Exception): Exception {
+        val msg = e.message ?: ""
+        return when {
+            msg.contains("Unable to resolve host") || msg.contains("timeout") -> 
+                Exception("Network error.")
+            msg.contains("42501") || msg.contains("violates row-level security") ->
+                Exception("Action not allowed.")
+            else -> Exception("Something went wrong.")
         }
     }
 }

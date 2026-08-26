@@ -21,6 +21,9 @@ sealed class Screen(val route: String) {
     object EditProfile : Screen("edit_profile")
     object Search : Screen("search")
     object ChatList : Screen("chat_list")
+    object BlockedUsers : Screen("blocked_users")
+    object NotificationPrefs : Screen("notification_prefs")
+    object FollowRequests : Screen("follow_requests")
     object ChatDetail : Screen("chat_detail/{roomId}/{otherUserId}/{otherUserName}") {
         fun createRoute(roomId: String, otherUserId: String, otherUserName: String): String {
             val encodedName = java.net.URLEncoder.encode(otherUserName, "UTF-8")
@@ -32,5 +35,11 @@ sealed class Screen(val route: String) {
     }
     object EchoDetail : Screen("echo_detail/{echoId}") {
         fun createRoute(echoId: String) = "echo_detail/$echoId"
+    }
+    object Followers : Screen("followers/{userId}") {
+        fun createRoute(userId: String) = "followers/$userId"
+    }
+    object Following : Screen("following/{userId}") {
+        fun createRoute(userId: String) = "following/$userId"
     }
 }

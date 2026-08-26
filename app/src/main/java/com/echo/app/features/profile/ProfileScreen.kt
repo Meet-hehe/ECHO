@@ -1,5 +1,6 @@
 package com.echo.app.features.profile
 
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +27,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.CachePolicy
@@ -42,6 +44,8 @@ fun ProfileScreen(
     userId: String? = null, // Optional: if null, shows currentUser
     onSettingsClick: () -> Unit,
     onEchoClick: (String) -> Unit,
+    onFollowersClick: (String) -> Unit,
+    onFollowingClick: (String) -> Unit,
     onMessageClick: (String, String, String) -> Unit, // roomId, otherId, otherName
     onBack: (() -> Unit)? = null
 ) {
@@ -49,11 +53,13 @@ fun ProfileScreen(
     val scope = rememberCoroutineScope()
     val repository = remember { EchoRepository.getInstance(context) }
     val authRepository = remember { AuthRepository() }
-    val userProfileRepository = remember { UserProfileRepository() }
+    val userProfileRepository = remember { UserProfileRepository.getInstance() }
     val followRepository = remember { FollowRepository() }
     val chatRepository = remember { ChatRepository() }
     val safetyRepository = remember { SafetyRepository() }
     val snackbarHostState = remember { SnackbarHostState() }
+    
+    val liveUserProfile by userProfileRepository.userProfile.collectAsState()
     
     val echos by repository.echos.collectAsState()
     val currentUser = remember { authRepository.getCurrentUser() }
@@ -62,8 +68,19 @@ fun ProfileScreen(
     val targetUserId = userId ?: currentUser?.id ?: ""
     val isOwnProfile = targetUserId == currentUser?.id
     
+    if (targetUserId.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize().background(com.echo.app.ui.theme.Background), contentAlignment = Alignment.Center) {
+            Text("User not found", color = TextMuted)
+        }
+        return
+    }
+    
     var userProfile by remember { mutableStateOf<UserProfile?>(null) }
+    
+    // If it's our own profile, prioritize the live state from repository, but fallback to local fetch
+    val effectiveProfile = if (isOwnProfile) liveUserProfile ?: userProfile else userProfile
     var isFollowing by remember { mutableStateOf(false) }
+    var followStatus by remember { mutableStateOf<String?>(null) }
     var isBlockedMutual by remember { mutableStateOf(false) }
     var amIBlocker by remember { mutableStateOf(false) }
     var followerCount by remember { mutableLongStateOf(0L) }
@@ -72,13 +89,28 @@ fun ProfileScreen(
     var isLoadingSafety by remember { mutableStateOf(false) }
     var isLoadingProfile by remember { mutableStateOf(true) }
 
+    var isReporting by remember { mutableStateOf(false) }
+    var showReportSheet by remember { mutableStateOf(false) }
+
+    var userEchos by remember { mutableStateOf<List<Echo>>(emptyList()) }
+    var isLoadingEchos by remember { mutableStateOf(true) }
+
     LaunchedEffect(targetUserId, currentUser) {
         isLoadingProfile = true
+        isLoadingEchos = true
+        
         // Fetch profile
         val profileResult = userProfileRepository.getProfile(targetUserId)
         if (profileResult.isSuccess) {
             userProfile = profileResult.getOrNull()
         }
+        
+        // Fetch user echoes from server
+        val echoResult = repository.fetchUserEchos(targetUserId)
+        if (echoResult.isSuccess) {
+            userEchos = echoResult.getOrNull() ?: emptyList()
+        }
+        isLoadingEchos = false
         
         // Fetch follow stats
         followerCount = followRepository.getFollowerCount(targetUserId)
@@ -86,7 +118,8 @@ fun ProfileScreen(
         
         // Check if following and safety status
         if (!isOwnProfile && currentUser != null) {
-            isFollowing = followRepository.isFollowing(currentUser.id, targetUserId)
+            followStatus = followRepository.getFollowStatus(currentUser.id, targetUserId)
+            isFollowing = followStatus == "accepted"
             
             // 1. Check if ANY block exists (Mutual)
             val blockedResult = safetyRepository.isBlocked(targetUserId)
@@ -103,37 +136,43 @@ fun ProfileScreen(
         isLoadingProfile = false
     }
     
-    val displayName = userProfile?.displayName ?: (if (isOwnProfile && currentUser != null) currentUser.userMetadata?.get("username")?.jsonPrimitive?.content else null) ?: "User"
-    val handle = "@${userProfile?.username ?: (if (isOwnProfile && currentUser != null) currentUser.email?.substringBefore("@") else null) ?: "user"}"
-    val bio = userProfile?.bio
-
-    // Filter echos for this user
-    val userEchos = echos.filter { it.userId == targetUserId || (it.userId == null && isOwnProfile && it.username == "John Doe") }
+    val bio = effectiveProfile?.bio
+    val displayName = effectiveProfile?.displayName ?: (if (isOwnProfile && currentUser != null) currentUser.userMetadata?.get("username")?.jsonPrimitive?.content else null) ?: "User"
+    val handle = "@${effectiveProfile?.username ?: (if (isOwnProfile && currentUser != null) currentUser.email?.substringBefore("@") else null) ?: "user"}"
 
     Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.background,
+                tonalElevation = 0.dp
             ) {
-                if (onBack != null) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(48.dp))
                     }
-                } else {
-                    Spacer(modifier = Modifier.width(48.dp))
-                }
-                
-                if (isOwnProfile) {
-                    IconButton(onClick = onSettingsClick) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextMuted)
+                    
+                    if (isOwnProfile) {
+                        IconButton(onClick = onSettingsClick) {
+                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextMuted)
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(48.dp))
                     }
-                } else {
-                    Spacer(modifier = Modifier.width(48.dp))
                 }
             }
         }
@@ -158,10 +197,11 @@ fun ProfileScreen(
                         .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (!userProfile?.avatarUrl.isNullOrBlank()) {
+                    val avatarUrl = effectiveProfile?.avatarUrl
+                    if (!avatarUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = ImageRequest.Builder(LocalContext.current)
-                                .data(userProfile!!.avatarUrl)
+                                .data(avatarUrl)
                                 .crossfade(true)
                                 .memoryCachePolicy(CachePolicy.ENABLED)
                                 .diskCachePolicy(CachePolicy.ENABLED)
@@ -184,12 +224,13 @@ fun ProfileScreen(
 
                 Text(
                     displayName,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
                 )
                 Text(
                     handle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = TextMuted
                 )
 
@@ -210,9 +251,9 @@ fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    ProfileStat(userEchos.size.toString(), "Echos")
-                    ProfileStat(followerCount.toString(), "Followers")
-                    ProfileStat(followingCount.toString(), "Following")
+                    ProfileStat(userEchos.size.toString(), "Echos", onClick = {})
+                    ProfileStat(followerCount.toString(), "Followers", onClick = { onFollowersClick(targetUserId) })
+                    ProfileStat(followingCount.toString(), "Following", onClick = { onFollowingClick(targetUserId) })
                 }
 
                 Spacer(modifier = Modifier.height(24.dp))
@@ -237,18 +278,38 @@ fun ProfileScreen(
                                 if (isLoadingFollow) return@Button
                                 isLoadingFollow = true
                                 scope.launch {
-                                    if (isFollowing) {
-                                        val result = followRepository.unfollowUser(currentUser.id, targetUserId)
-                                        if (result.isSuccess) {
-                                            isFollowing = false
-                                            followerCount--
-                                        }
+                                    val wasStatus = followStatus
+                                    val wasFollowing = isFollowing
+                                    val wasCount = followerCount
+
+                                    // Optimistic Update
+                                    if (wasStatus != null) {
+                                        followStatus = null
+                                        isFollowing = false
+                                        if (wasStatus == "accepted") followerCount--
                                     } else {
-                                        val result = followRepository.followUser(currentUser.id, targetUserId)
-                                        if (result.isSuccess) {
-                                            isFollowing = true
-                                            followerCount++
-                                        }
+                                        val nextStatus = if (effectiveProfile?.isPrivate == true) "pending" else "accepted"
+                                        followStatus = nextStatus
+                                        isFollowing = nextStatus == "accepted"
+                                        if (isFollowing) followerCount++
+                                    }
+
+                                    val result = if (wasStatus != null) {
+                                        followRepository.unfollowUser(currentUser.id, targetUserId)
+                                    } else {
+                                        followRepository.followUser(currentUser.id, targetUserId)
+                                    }
+
+                                    if (result.isSuccess) {
+                                        // Re-fetch to ensure sync with server logic (e.g. they changed privacy mid-flight)
+                                        followStatus = followRepository.getFollowStatus(currentUser.id, targetUserId)
+                                        isFollowing = followStatus == "accepted"
+                                    } else {
+                                        // Rollback
+                                        followStatus = wasStatus
+                                        isFollowing = wasFollowing
+                                        followerCount = wasCount
+                                        snackbarHostState.showSnackbar(result.exceptionOrNull()?.message ?: "Action failed")
                                     }
                                     isLoadingFollow = false
                                 }
@@ -256,14 +317,20 @@ fun ProfileScreen(
                             modifier = Modifier.weight(1f, fill = false).widthIn(min = 120.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isFollowing) SurfaceSecondary else AccentPrimary
+                                containerColor = if (followStatus != null) SurfaceSecondary else AccentPrimary
                             ),
                             enabled = !isLoadingFollow
                         ) {
                             if (isLoadingFollow) {
                                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
                             } else {
-                                Text(if (isFollowing) "Following" else "Follow")
+                                Text(
+                                    when (followStatus) {
+                                        "accepted" -> "Following"
+                                        "pending" -> "Requested"
+                                        else -> if (effectiveProfile?.isPrivate == true) "Request" else "Follow"
+                                    }
+                                )
                             }
                         }
 
@@ -342,24 +409,7 @@ fun ProfileScreen(
 
                     OutlinedButton(
                         onClick = {
-                            if (isLoadingSafety) return@OutlinedButton
-                            isLoadingSafety = true
-                            scope.launch {
-                                val result = safetyRepository.submitReport(
-                                    targetId = targetUserId,
-                                    targetType = "USER",
-                                    reason = "USER_REPORT",
-                                    contentSnapshot = displayName
-                                )
-                                if (result.isSuccess) {
-                                    snackbarHostState.showSnackbar("Report submitted")
-                                } else {
-                                    snackbarHostState.showSnackbar(
-                                        "Report failed: ${result.exceptionOrNull()?.message}"
-                                    )
-                                }
-                                isLoadingSafety = false
-                            }
+                            showReportSheet = true
                         },
                         modifier = Modifier
                             .padding(top = 4.dp)
@@ -368,9 +418,9 @@ fun ProfileScreen(
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.error
                         ),
-                        enabled = !isLoadingSafety
+                        enabled = !isReporting
                     ) {
-                        if (isLoadingSafety) {
+                        if (isReporting) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         } else {
                             Text("Report User")
@@ -385,23 +435,72 @@ fun ProfileScreen(
 
             Text(
                 "MY ECHOS",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
+                letterSpacing = 1.sp,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)
             )
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                items(userEchos) { echo ->
-                    ProfileEchoItem(echo, onClick = { onEchoClick(echo.id) })
+            if (isLoadingEchos) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                }
+            } else if (userEchos.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            Icons.Default.MusicNote,
+                            contentDescription = null,
+                            modifier = Modifier.size(48.dp),
+                            tint = TextMuted.copy(alpha = 0.5f)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            if (isOwnProfile) "You haven't posted any echos yet." else "No echos yet.",
+                            color = TextMuted,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(userEchos, key = { it.id }) { echo ->
+                        ProfileEchoItem(echo, onClick = { onEchoClick(echo.id) })
+                    }
                 }
             }
+        }
+
+        if (showReportSheet) {
+            ReportBottomSheet(
+                onDismiss = { showReportSheet = false },
+                onSubmit = { reason ->
+                    isReporting = true
+                    scope.launch {
+                        val result = safetyRepository.submitReport(
+                            targetId = targetUserId,
+                            targetType = "USER",
+                            reason = reason,
+                            contentSnapshot = displayName
+                        )
+                        isReporting = false
+                        showReportSheet = false
+                        if (result.isSuccess) {
+                            snackbarHostState.showSnackbar("Report submitted. Thanks for helping keep ECHO safe.")
+                        } else {
+                            snackbarHostState.showSnackbar(result.exceptionOrNull()?.message ?: "Report failed")
+                        }
+                    }
+                },
+                isSubmitting = isReporting
+            )
         }
     }
 }
@@ -454,8 +553,11 @@ fun ProfileEchoItem(echo: Echo, onClick: () -> Unit) {
 }
 
 @Composable
-fun ProfileStat(count: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+fun ProfileStat(count: String, label: String, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
         Text(
             count,
             style = MaterialTheme.typography.titleLarge,

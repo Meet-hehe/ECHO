@@ -3,6 +3,9 @@ package com.echo.app.data
 import android.util.Log
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.query.Columns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -39,7 +42,14 @@ class SafetyRepository {
 
             Result.success(Unit)
         } catch (e: Exception) {
-            Result.failure(e)
+            val message = e.message ?: ""
+            Log.e("SafetyRepo", "blockUser failed: $message")
+            val friendlyError = when {
+                message.contains("23505") || message.contains("duplicate key") -> 
+                    Exception("You've already blocked this user.")
+                else -> Exception("Couldn't block user. Please try again.")
+            }
+            Result.failure(friendlyError)
         }
     }
 
@@ -65,7 +75,28 @@ class SafetyRepository {
 
             Result.success(Unit)
         } catch (e: Exception) {
-            Result.failure(e)
+            Log.e("SafetyRepo", "unblockUser failed: ${e.message}")
+            Result.failure(Exception("Couldn't unblock user. Please try again."))
+        }
+    }
+
+    suspend fun getBlockedUsers(): Result<List<UserProfile>> = withContext(Dispatchers.IO) {
+        try {
+            val currentUser = auth.currentUserOrNull() ?: return@withContext Result.failure(Exception("Not logged in"))
+            
+            // Join blocks with profiles
+            val response = supabase.from("blocks")
+                .select(Columns.raw("*, profiles:blocked_id(*)")) {
+                    filter {
+                        eq("blocker_id", currentUser.id)
+                    }
+                }
+            
+            val blocks = response.decodeList<BlockWithProfile>()
+            Result.success(blocks.mapNotNull { it.profile })
+        } catch (e: Exception) {
+            Log.e("SafetyRepo", "getBlockedUsers failed: ${e.message}")
+            Result.failure(mapSupabaseError(e))
         }
     }
 
@@ -155,6 +186,11 @@ class SafetyRepository {
                 "Invalid report target type."
             }
 
+            // Self-report check for 'USER' type
+            if (targetType == "USER" && targetId == currentUser.id) {
+                return Result.failure(Exception("You cannot report yourself."))
+            }
+
             supabase
                 .from("reports")
                 .insert(
@@ -169,7 +205,26 @@ class SafetyRepository {
 
             Result.success(Unit)
         } catch (e: Exception) {
-            Result.failure(e)
+            val message = e.message ?: ""
+            Log.e("SafetyRepo", "submitReport failed: $message")
+            
+            // Map common database errors to user-friendly messages
+            Result.failure(mapSupabaseError(e))
+        }
+    }
+
+    private fun mapSupabaseError(e: Exception): Exception {
+        val message = e.message ?: ""
+        return when {
+            message.contains("23505") || message.contains("duplicate key") -> 
+                Exception("Action already performed.")
+            message.contains("no_self_report_user") -> 
+                Exception("You can't report your own profile.")
+            message.contains("42501") || message.contains("violates row-level security") ->
+                Exception("Permission denied.")
+            message.contains("Unable to resolve host") || message.contains("timeout") ->
+                Exception("Network error. Please check your connection.")
+            else -> Exception("Something went wrong. Please try again.")
         }
     }
 }
@@ -181,6 +236,16 @@ private data class BlockInsert(
 
     @SerialName("blocked_id")
     val blockedId: String
+)
+
+@Serializable
+private data class BlockWithProfile(
+    @SerialName("blocker_id")
+    val blockerId: String,
+    @SerialName("blocked_id")
+    val blockedId: String,
+    @SerialName("profiles")
+    val profile: UserProfile? = null
 )
 
 @Serializable

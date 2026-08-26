@@ -28,6 +28,24 @@ node_modules/
 # Build output
 build/
 app/build/
+*.apk
+*.aab
+
+# Signing secrets
+*.jks
+*.keystore
+keystore.properties
+signing.properties
 
 # Supabase local CLI state
 supabase/.temp/
+
+signing.properties
+
+*.jks
+
+*.keystore
+
+local.properties
+
+.kotlin/

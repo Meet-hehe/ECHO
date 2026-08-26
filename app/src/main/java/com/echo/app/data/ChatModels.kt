@@ -6,19 +6,17 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ChatRoom(
     @SerialName("id")
-    val id: String,
+    val id: String = "",
+    @SerialName("participant_1_profile")
+    val profile1: UserProfile? = null,
+    @SerialName("participant_2_profile")
+    val profile2: UserProfile? = null,
     @SerialName("participant_1")
-    val participant1: String,
+    val participant1: String? = null,
     @SerialName("participant_2")
-    val participant2: String,
+    val participant2: String? = null,
     @SerialName("last_message_at")
     val lastMessageAt: String? = null,
-    
-    // Join with profiles
-    @SerialName("profiles_1")
-    val profile1: UserProfile? = null,
-    @SerialName("profiles_2")
-    val profile2: UserProfile? = null,
     
     // Virtual field for preview
     @SerialName("messages")
@@ -34,7 +32,9 @@ data class ChatMessage(
     @SerialName("sender_id")
     val senderId: String? = null,
     @SerialName("content")
-    val content: String,
+    val content: String? = "",
+    @SerialName("read_at")
+    val readAt: String? = null,
     @SerialName("created_at")
     val createdAt: String? = null
 )

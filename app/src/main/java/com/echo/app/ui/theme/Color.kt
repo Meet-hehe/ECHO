@@ -10,9 +10,9 @@ val SurfaceElevated = Color(0xFF20232D)
 val Border = Color(0xFF292D38)
 
 // Accents
-val AccentPrimary = Color(0xFF8B5CF6)
+val AccentPrimary = Color(0xFFFACC15) // ECHO Yellow
 val AccentSecondary = Color(0xFF22D3EE)
-val SoftHighlight = Color(0xFFC4B5FD)
+val SoftHighlight = Color(0xFFFEF08A) // Light ECHO Yellow
 
 // Text
 val TextPrimary = Color(0xFFF8FAFC)

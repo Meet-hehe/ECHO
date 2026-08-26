@@ -23,10 +23,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.echo.app.data.*
 import com.echo.app.ui.theme.Border
 import com.echo.app.ui.theme.SurfaceSecondary
 import com.echo.app.ui.theme.TextMuted
+import com.echo.app.ui.theme.TextPrimary
+import com.echo.app.ui.theme.TextVeryMuted
 import com.echo.app.utils.TimeUtils
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -45,26 +48,73 @@ fun ChatListScreen(
     
     var rooms by remember { mutableStateOf<List<ChatRoom>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     var showNewChatSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
 
+    fun loadRooms() {
+        if (currentUser != null) {
+            scope.launch {
+                isLoading = true
+                errorMessage = null
+                android.util.Log.d("ChatList", "Requesting rooms for ${currentUser.id}")
+                val result = chatRepository.getRooms(currentUser.id)
+                if (result.isSuccess) {
+                    rooms = result.getOrNull() ?: emptyList()
+                    android.util.Log.d("ChatList", "Loaded ${rooms.size} rooms")
+                } else {
+                    val error = result.exceptionOrNull()
+                    android.util.Log.e("ChatList", "Load rooms FAILED: ${error?.message}")
+                    errorMessage = error?.message ?: "Failed to load chats"
+                }
+                isLoading = false
+            }
+        }
+    }
+
     LaunchedEffect(currentUser) {
         if (currentUser != null) {
-            val result = chatRepository.getRooms(currentUser.id)
-            if (result.isSuccess) {
-                val loadedRooms = result.getOrNull() ?: emptyList()
-                rooms = loadedRooms
-                android.util.Log.d("ChatList_Diag", "UI state updated with ${loadedRooms.size} rooms")
-            } else {
-                val error = result.exceptionOrNull()
-                android.util.Log.e("ChatList_Diag", "UI failed to load rooms: ${error?.message}")
+            loadRooms()
+            
+            scope.launch {
+                chatRepository.subscribeToInboxUpdates(currentUser.id).collect {
+                    val result = chatRepository.getRooms(currentUser.id)
+                    if (result.isSuccess) {
+                        rooms = result.getOrNull() ?: emptyList()
+                    }
+                }
             }
-            isLoading = false
-        } else {
-            android.util.Log.w("ChatList_Diag", "CurrentUser is null, skipping fetch")
         }
+    }
+
+    DisposableEffect(currentUser?.id) {
+        onDispose {
+            currentUser?.id?.let { id ->
+                scope.launch {
+                    chatRepository.unsubscribeFromInbox(id)
+                }
+            }
+        }
+    }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                if (currentUser != null && !isLoading) {
+                    scope.launch {
+                        val result = chatRepository.getRooms(currentUser.id)
+                        if (result.isSuccess) {
+                            rooms = result.getOrNull() ?: emptyList()
+                        }
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(searchQuery) {
@@ -82,30 +132,51 @@ fun ChatListScreen(
     }
 
     Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("MESSAGES", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showNewChatSearch = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "New Message", tint = MaterialTheme.colorScheme.primary)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.background,
+                tonalElevation = 0.dp
+            ) {
+                TopAppBar(
+                    modifier = Modifier.statusBarsPadding(),
+                    title = { Text("MESSAGES", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showNewChatSearch = true }) {
+                            Icon(Icons.Default.Add, contentDescription = "New Message", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent, // Managed by Surface
+                        titleContentColor = MaterialTheme.colorScheme.onBackground,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                        actionIconContentColor = MaterialTheme.colorScheme.primary
+                    )
                 )
-            )
+            }
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             if (isLoading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+            } else if (errorMessage != null) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(errorMessage!!, color = TextMuted)
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(onClick = { loadRooms() }) {
+                            Text("Retry")
+                        }
+                    }
                 }
             } else if (rooms.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -124,17 +195,21 @@ fun ChatListScreen(
                 }
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(rooms) { room ->
+                    items(rooms, key = { it.id }) { room ->
                         val otherProfile = if (room.participant1 == currentUser?.id) room.profile2 else room.profile1
-                        val otherId = otherProfile?.id ?: ""
+                        val otherId = if (room.participant1 == currentUser?.id) room.participant2 else room.participant1
                         val otherName = otherProfile?.displayName ?: "User"
                         val lastMsg = room.lastMessages.firstOrNull()
                         
+                        // Simple logic for unread: if last message sender is NOT me AND read_at is null
+                        val isUnread = lastMsg != null && lastMsg.senderId != currentUser?.id && lastMsg.readAt == null
+
                         ChatRoomItem(
                             profile = otherProfile,
                             lastMessage = lastMsg?.content ?: "No messages yet",
                             timestamp = room.lastMessageAt,
-                            onClick = { onChatClick(room.id, otherId, otherName) }
+                            isUnread = isUnread,
+                            onClick = { onChatClick(room.id, otherId ?: "", otherName) }
                         )
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 72.dp), color = Border.copy(alpha = 0.1f), thickness = 0.5.dp)
                     }
@@ -186,7 +261,7 @@ fun ChatListScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp), 
                         contentPadding = PaddingValues(bottom = 32.dp)
                     ) {
-                        items(searchResults) { profile ->
+                        items(searchResults, key = { it.id }) { profile ->
                             UserChatRow(profile = profile, onClick = {
                                 if (currentUser != null) {
                                     scope.launch {
@@ -212,7 +287,7 @@ fun UserChatRow(profile: UserProfile, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(MaterialTheme.shapes.medium)
             .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -240,43 +315,74 @@ fun ChatRoomItem(
     profile: UserProfile?,
     lastMessage: String,
     timestamp: String?,
+    isUnread: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 20.dp),
+            .background(if (isUnread) MaterialTheme.colorScheme.primary.copy(alpha = 0.04f) else Color.Transparent)
+            .padding(horizontal = 20.dp, vertical = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(60.dp)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
             if (!profile?.avatarUrl.isNullOrBlank()) {
-                AsyncImage(model = profile!!.avatarUrl, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(profile!!.avatarUrl)
+                        .crossfade(true)
+                        .size(120)
+                        .build(),
+                    contentDescription = null, 
+                    modifier = Modifier.fillMaxSize(), 
+                    contentScale = ContentScale.Crop
+                )
             } else {
-                Text(profile?.displayName?.take(1)?.uppercase() ?: "U", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text(profile?.displayName?.take(1)?.uppercase() ?: "U", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
             }
         }
         
         Spacer(modifier = Modifier.width(16.dp))
         
         Column(modifier = Modifier.weight(1f)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text(profile?.displayName ?: "User", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-                    Text("@${profile?.username ?: "user"}", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = profile?.displayName ?: "User", 
+                        style = MaterialTheme.typography.bodyLarge, 
+                        fontWeight = if (isUnread) FontWeight.ExtraBold else FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                    if (isUnread) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(modifier = Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                    }
                 }
                 if (timestamp != null) {
-                    Text(TimeUtils.getRelativeTimeSpanString(timestamp), style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    Text(
+                        text = TimeUtils.getRelativeTimeSpanString(timestamp), 
+                        style = MaterialTheme.typography.labelSmall, 
+                        color = if (isUnread) MaterialTheme.colorScheme.primary else TextVeryMuted
+                    )
                 }
             }
             Spacer(modifier = Modifier.height(4.dp))
-            Text(lastMessage, style = MaterialTheme.typography.bodyMedium, color = TextMuted, maxLines = 1)
+            Text(
+                text = lastMessage, 
+                style = MaterialTheme.typography.bodyMedium, 
+                color = if (isUnread) TextPrimary else TextMuted, 
+                maxLines = 1, 
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal
+            )
         }
     }
 }

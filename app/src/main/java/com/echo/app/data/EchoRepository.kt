@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.echo.app.utils.LocationUtils
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -27,12 +28,21 @@ class EchoRepository private constructor(private val context: Context) {
     private val _followingEchos = MutableStateFlow<List<Echo>>(emptyList())
     val followingEchos: StateFlow<List<Echo>> = _followingEchos.asStateFlow()
 
+    private val _trendingEchos = MutableStateFlow<List<Echo>>(emptyList())
+    val trendingEchos: StateFlow<List<Echo>> = _trendingEchos.asStateFlow()
+
+    private val _recentEchos = MutableStateFlow<List<Echo>>(emptyList())
+    val recentEchos: StateFlow<List<Echo>> = _recentEchos.asStateFlow()
+
+    private val _forYouEchos = MutableStateFlow<List<Echo>>(emptyList())
+    val forYouEchos: StateFlow<List<Echo>> = _forYouEchos.asStateFlow()
+
     private val client = SupabaseClientProvider.getClient()
     private val auth = client.auth
     private val cloudRepository = CloudEchoRepository()
     private val storageRepository = MediaStorageRepository(context)
     private val engagementRepository = EngagementRepository()
-    private val userProfileRepository = UserProfileRepository()
+    private val userProfileRepository = UserProfileRepository.getInstance()
     private val followRepository = FollowRepository()
     private val scope = CoroutineScope(Dispatchers.IO)
     private val file = File(context.filesDir, "echos.json")
@@ -172,15 +182,19 @@ class EchoRepository private constructor(private val context: Context) {
                 userId = ce.userId,
                 username = ce.authorProfile?.displayName ?: ce.authorProfile?.username ?: "User", 
                 userHandle = "@${ce.authorProfile?.username ?: "user"}",
-                avatarUri = ce.authorProfile?.avatarUrl,
+                avatarUri = ce.authorProfile?.avatarUrl, // Correctly mapped from CloudEcho's profile join
                 mediaUri = ce.mediaUrl,
                 mediaType = if (ce.mediaType == "VIDEO") EchoMediaType.VIDEO else EchoMediaType.IMAGE,
                 caption = ce.caption,
-                musicId = ce.musicId,
+                musicTrackId = ce.musicTrackId,
+                musicProvider = ce.musicProvider,
                 musicTitle = ce.musicTitle,
                 musicArtist = ce.musicArtist,
-                musicAlbum = ce.musicAlbum,
-                musicArtwork = ce.musicArtwork,
+                musicArtworkUrl = ce.musicArtworkUrl,
+                musicUrl = ce.musicUrl,
+                musicSourceType = ce.musicSourceType,
+                musicClipStartMs = ce.musicClipStartMs,
+                musicClipEndMs = ce.musicClipEndMs,
                 locationName = ce.locationName,
                 latitude = ce.latitude,
                 longitude = ce.longitude,
@@ -315,12 +329,13 @@ class EchoRepository private constructor(private val context: Context) {
         echo: Echo,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> {
-        return addMultiMediaEcho(echo, listOf(Uri.parse(echo.mediaUri)), onProgress)
+        return addMultiMediaEcho(echo, listOf(Uri.parse(echo.mediaUri)), audioUri = null, onProgress = onProgress)
     }
 
     suspend fun addMultiMediaEcho(
         echo: Echo,
         uris: List<Uri>,
+        audioUri: Uri? = null,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.IO) {
         if (echo.userId == null) {
@@ -329,14 +344,19 @@ class EchoRepository private constructor(private val context: Context) {
 
         try {
             val uploadedItems = mutableListOf<EchoMediaItem>()
-            val totalSteps = uris.size.toFloat()
+            var audioUrl: String? = null
+            
+            // Calculate total steps (media items + optional audio)
+            val totalMediaCount = uris.size
+            val hasAudio = audioUri != null
+            val totalSteps = (totalMediaCount + (if (hasAudio) 1 else 0)).toFloat()
+            var currentStep = 0
 
+            // 1. Upload Media Items (Images/Videos)
             uris.forEachIndexed { index, uri ->
-                val stepBase = index / totalSteps
-                val stepWeight = 1f / totalSteps
-
                 val uploadResult = storageRepository.uploadMedia(uri) { stepProgress ->
-                    onProgress(stepBase + (stepProgress * stepWeight))
+                    val progress = (currentStep + stepProgress) / totalSteps
+                    onProgress(progress)
                 }
 
                 if (uploadResult.isSuccess) {
@@ -352,8 +372,24 @@ class EchoRepository private constructor(private val context: Context) {
                             mimeType = mediaResult.metadata.mimeType
                         )
                     )
+                    currentStep++
                 } else {
                     return@withContext Result.failure(uploadResult.exceptionOrNull() ?: Exception("Upload failed at index $index"))
+                }
+            }
+
+            // 2. Upload Audio if present
+            if (audioUri != null) {
+                val audioResult = storageRepository.uploadMedia(audioUri) { stepProgress ->
+                    val progress = (currentStep + stepProgress) / totalSteps
+                    onProgress(progress)
+                }
+                
+                if (audioResult.isSuccess) {
+                    audioUrl = audioResult.getOrNull()!!.url
+                    currentStep++
+                } else {
+                    return@withContext Result.failure(audioResult.exceptionOrNull() ?: Exception("Audio upload failed"))
                 }
             }
 
@@ -370,7 +406,12 @@ class EchoRepository private constructor(private val context: Context) {
                     ?: "user_${currentUser.id.take(5)}"
                 
                 userProfileRepository.ensureProfileExists(
-                    UserProfile(id = currentUser.id, username = username, displayName = username)
+                    UserProfile(
+                        id = currentUser.id, 
+                        username = username, 
+                        displayName = username,
+                        avatarUrl = echo.avatarUri // Include the avatar URL!
+                    )
                 )
             }
 
@@ -380,11 +421,15 @@ class EchoRepository private constructor(private val context: Context) {
                 mediaUrl = first.url,
                 mediaType = first.type.name,
                 caption = echo.caption,
-                musicId = echo.musicId,
+                musicTrackId = echo.musicTrackId,
+                musicProvider = echo.musicProvider,
                 musicTitle = echo.musicTitle,
                 musicArtist = echo.musicArtist,
-                musicAlbum = echo.musicAlbum,
-                musicArtwork = echo.musicArtwork,
+                musicArtworkUrl = echo.musicArtworkUrl,
+                musicUrl = audioUrl ?: echo.musicUrl,
+                musicSourceType = echo.musicSourceType,
+                musicClipStartMs = echo.musicClipStartMs,
+                musicClipEndMs = echo.musicClipEndMs,
                 locationName = echo.locationName,
                 latitude = echo.latitude,
                 longitude = echo.longitude,
@@ -401,6 +446,13 @@ class EchoRepository private constructor(private val context: Context) {
                 val updatedLocalEcho = echo.copy(
                     mediaUri = first.url,
                     mediaType = first.type,
+                    musicUrl = audioUrl ?: echo.musicUrl,
+                    musicSourceType = echo.musicSourceType,
+                    musicProvider = echo.musicProvider,
+                    musicTrackId = echo.musicTrackId,
+                    musicArtworkUrl = echo.musicArtworkUrl,
+                    musicClipStartMs = echo.musicClipStartMs,
+                    musicClipEndMs = echo.musicClipEndMs,
                     mediaWidth = first.width,
                     mediaHeight = first.height,
                     mediaDurationMs = first.durationMs,
@@ -418,7 +470,18 @@ class EchoRepository private constructor(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e("EchoRepository", "Multi-media upload failed: ${e.message}")
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
+        }
+    }
+
+    private fun mapSupabaseError(e: Exception): Exception {
+        val msg = e.message ?: ""
+        return when {
+            msg.contains("Unable to resolve host") || msg.contains("timeout") -> 
+                Exception("Network error. Please check your connection.")
+            msg.contains("401") || msg.contains("JWT") -> 
+                Exception("Session expired.")
+            else -> Exception("Something went wrong.")
         }
     }
 
@@ -426,6 +489,20 @@ class EchoRepository private constructor(private val context: Context) {
 
     fun getUserEchos(username: String): List<Echo> {
         return _echos.value.filter { it.username == username }
+    }
+
+    suspend fun fetchUserEchos(userId: String): Result<List<Echo>> = withContext(Dispatchers.IO) {
+        try {
+            val result = cloudRepository.getUserEchoes(userId)
+            if (result.isSuccess) {
+                val mapped = mapCloudEchos(result.getOrNull() ?: emptyList())
+                Result.success(mapped)
+            } else {
+                Result.failure(result.exceptionOrNull() ?: Exception("Unknown error"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun getEchoById(id: String): Echo? {
@@ -494,7 +571,7 @@ class EchoRepository private constructor(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e("EchoRepository", "Failed to delete Echo $id: ${e.message}")
-            Result.failure(e)
+            Result.failure(mapSupabaseError(e))
         }
     }
 
@@ -509,79 +586,166 @@ class EchoRepository private constructor(private val context: Context) {
     }
 
     /**
-     * Immediately remove a blocked user's echoes from the local feed.
+     * Updates the avatar and display name for all echos belonging to a specific user in the local cache.
+     * Useful after a profile update.
+     */
+    fun updateUserInfoInCache(userId: String, newUsername: String, newAvatarUrl: String?) {
+        val updateInList = { list: List<Echo> ->
+            list.map { 
+                if (it.userId == userId) {
+                    it.copy(username = newUsername, avatarUri = newAvatarUrl)
+                } else it
+            }
+        }
+        
+        _echos.value = updateInList(_echos.value)
+        _followingEchos.value = updateInList(_followingEchos.value)
+        saveEchos()
+        Log.d("EchoRepository", "Updated user info in cache for $userId")
+    }
+
+    /**
+     * Immediately remove a blocked user's echoes from all local lists.
      */
     fun handleUserBlocked(blockedUserId: String) {
-        val currentList = _echos.value.toMutableList()
-        val removed = currentList.removeAll { it.userId == blockedUserId }
-        if (removed) {
-            _echos.value = currentList
-            saveEchos()
-            Log.d("EchoRepository", "Removed echoes for blocked user: $blockedUserId")
+        if (blockedUserId.isEmpty()) return
+
+        val removeFromList = { list: List<Echo> ->
+            list.filter { it.userId != blockedUserId }
         }
-        // Force a re-sync with cloud to ensure RLS-filtered data is fresh
+        
+        _echos.value = removeFromList(_echos.value)
+        _followingEchos.value = removeFromList(_followingEchos.value)
+        _trendingEchos.value = removeFromList(_trendingEchos.value)
+        _recentEchos.value = removeFromList(_recentEchos.value)
+        _forYouEchos.value = removeFromList(_forYouEchos.value)
+        
+        saveEchos()
+        Log.d("EchoRepository", "Removed all echoes for blocked user: $blockedUserId from all lists")
+        
+        // Force a re-sync with cloud to ensure RLS-filtered data is fresh for the remaining items
         syncWithCloud()
     }
 
+    private val _likingEchoes = MutableStateFlow<Set<String>>(emptySet())
+
     suspend fun toggleLike(echoId: String): Result<Unit> {
         val currentUser = auth.currentUserOrNull() ?: return Result.failure(Exception("Not logged in"))
+        
+        if (_likingEchoes.value.contains(echoId)) return Result.success(Unit)
+        
+        // 1. Snapshot old state for rollback
+        val oldEcho = _echos.value.find { it.id == echoId } ?: return Result.failure(Exception("Echo not found"))
+        val wasLiked = oldEcho.isLikedByMe
+        
+        // 2. Optimistic Update
+        updateEchoInAllLists(echoId) { echo ->
+            val newLiked = !wasLiked
+            val newCount = if (newLiked) echo.likeCount + 1 else echo.likeCount - 1
+            echo.copy(isLikedByMe = newLiked, likeCount = newCount.coerceAtLeast(0))
+        }
+
+        _likingEchoes.value += echoId
         val result = engagementRepository.toggleLike(echoId, currentUser.id)
         
         if (result.isSuccess) {
-            val isLiked = result.getOrNull() ?: false
-            // Update local state
-            val currentList = _echos.value.toMutableList()
-            val index = currentList.indexOfFirst { it.id == echoId }
-            if (index != -1) {
-                val oldEcho = currentList[index]
-                val newLikeCount = if (isLiked) oldEcho.likeCount + 1 else oldEcho.likeCount - 1
-                currentList[index] = oldEcho.copy(
-                    isLikedByMe = isLiked,
-                    likeCount = newLikeCount.coerceAtLeast(0)
-                )
-                _echos.value = currentList
-                saveEchos()
+            val isLikedFromServer = result.getOrNull() ?: false
+            
+            // Reconcile if server state differs from our optimistic guess
+            if (isLikedFromServer == wasLiked) {
+                // This means the toggle failed to change state as expected or was already in that state
+                updateEchoInAllLists(echoId) { it.copy(isLikedByMe = isLikedFromServer) }
             }
+
+            // Trigger Notification if currently liked
+            if (isLikedFromServer) {
+                NotificationManager.notify(
+                    recipientId = oldEcho.userId ?: "",
+                    actorId = currentUser.id,
+                    type = NotificationType.LIKE,
+                    echoId = echoId
+                )
+            }
+            _likingEchoes.value -= echoId
             return Result.success(Unit)
+        } else {
+            // 3. Rollback on Failure
+            updateEchoInAllLists(echoId) { it.copy(isLikedByMe = wasLiked, likeCount = oldEcho.likeCount) }
+            _likingEchoes.value -= echoId
+            return Result.failure(result.exceptionOrNull() ?: Exception("Toggle like failed"))
         }
-        return Result.failure(result.exceptionOrNull() ?: Exception("Toggle like failed"))
     }
 
     suspend fun getComments(echoId: String): Result<List<Comment>> {
         return engagementRepository.getComments(echoId)
     }
 
-    suspend fun addComment(echoId: String, content: String): Result<Comment> {
-        val currentUser = auth.currentUserOrNull() ?: return Result.failure(Exception("Not logged in"))
+    private val _isPostingComment = MutableStateFlow<String?>(null) // EchoId being commented on
+    suspend fun addComment(echoId: String, content: String): Result<Comment> = withContext(Dispatchers.IO) {
+        if (_isPostingComment.value == echoId) return@withContext Result.failure(Exception("Still posting previous comment"))
+        
+        val currentUser = auth.currentUserOrNull() ?: return@withContext Result.failure(Exception("Not logged in"))
+        
+        _isPostingComment.value = echoId
         val result = engagementRepository.postComment(echoId, currentUser.id, content)
         if (result.isSuccess) {
-            // Update local comment count
-            val currentList = _echos.value.toMutableList()
-            val index = currentList.indexOfFirst { it.id == echoId }
-            if (index != -1) {
-                val oldEcho = currentList[index]
-                currentList[index] = oldEcho.copy(commentCount = oldEcho.commentCount + 1)
-                _echos.value = currentList
-                saveEchos()
+            val newComment = result.getOrNull()
+            try {
+                // Update local comment count in all relevant lists
+                updateEchoCommentCount(echoId, 1)
+
+                // Trigger Notification
+                val echo = _echos.value.find { it.id == echoId }
+                if (echo?.userId != null && newComment != null) {
+                    NotificationManager.notify(
+                        recipientId = echo.userId,
+                        actorId = currentUser.id,
+                        type = NotificationType.COMMENT,
+                        echoId = echoId,
+                        commentId = newComment.id
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e("EchoRepository", "Local count update or notify failed: ${e.message}")
             }
         }
-        return result
+        _isPostingComment.value = null
+        result
     }
 
     suspend fun deleteComment(echoId: String, commentId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val result = engagementRepository.deleteComment(commentId)
         if (result.isSuccess) {
-            // Update local comment count
-            val currentList = _echos.value.toMutableList()
-            val index = currentList.indexOfFirst { it.id == echoId }
-            if (index != -1) {
-                val oldEcho = currentList[index]
-                currentList[index] = oldEcho.copy(commentCount = (oldEcho.commentCount - 1).coerceAtLeast(0))
-                _echos.value = currentList
-                saveEchos()
+            try {
+                // Update local comment count in all relevant lists
+                updateEchoCommentCount(echoId, -1)
+            } catch (e: Exception) {
+                Log.e("EchoRepository", "Local count update failed: ${e.message}")
             }
         }
         result
+    }
+
+    private fun updateEchoCommentCount(echoId: String, delta: Int) {
+        updateEchoInAllLists(echoId) { it.copy(commentCount = (it.commentCount + delta).coerceAtLeast(0)) }
+    }
+
+    private fun updateEchoInAllLists(echoId: String, transform: (Echo) -> Echo) {
+        val updateList = { list: List<Echo> ->
+            val index = list.indexOfFirst { it.id == echoId }
+            if (index != -1) {
+                val newList = list.toMutableList()
+                newList[index] = transform(list[index])
+                newList
+            } else list
+        }
+
+        _echos.value = updateList(_echos.value)
+        _followingEchos.value = updateList(_followingEchos.value)
+        _trendingEchos.value = updateList(_trendingEchos.value)
+        _recentEchos.value = updateList(_recentEchos.value)
+        _forYouEchos.value = updateList(_forYouEchos.value)
+        saveEchos()
     }
 
     suspend fun getFollowingFeed(): Result<List<Echo>> {
@@ -589,8 +753,82 @@ class EchoRepository private constructor(private val context: Context) {
         return Result.success(_followingEchos.value)
     }
 
+    private val _isRefreshingTrending = MutableStateFlow(false)
+    fun refreshTrending() {
+        if (_isRefreshingTrending.value) return
+        scope.launch {
+            _isRefreshingTrending.value = true
+            val result = cloudRepository.getTrendingEchoes(limit = 10)
+            if (result.isSuccess) {
+                _trendingEchos.value = mapCloudEchos(result.getOrNull() ?: emptyList())
+            }
+            _isRefreshingTrending.value = false
+        }
+    }
+
+    private val _isRefreshingRecent = MutableStateFlow(false)
+    fun refreshRecent() {
+        if (_isRefreshingRecent.value) return
+        scope.launch {
+            _isRefreshingRecent.value = true
+            val result = cloudRepository.getRecentEchoes(limit = 10)
+            if (result.isSuccess) {
+                _recentEchos.value = mapCloudEchos(result.getOrNull() ?: emptyList())
+            }
+            _isRefreshingRecent.value = false
+        }
+    }
+
+    fun refreshForYouRanked(location: EchoLocation? = null) {
+        if (_isLoadingForYou.value) return
+        scope.launch {
+            _isLoadingForYou.value = true
+            _isRefreshingForYou.value = true
+            
+            val result = cloudRepository.getEchoesPage(pageSize = 50)
+            if (result.isSuccess) {
+                val list = mapCloudEchos(result.getOrNull() ?: emptyList())
+                val ranked = list.sortedByDescending { echo ->
+                    // Score = (1000 / hours_old) + engagement_score + proximity_bonus
+                    val hoursOld = (System.currentTimeMillis() - echo.createdAt) / 3600000.0
+                    val recency = 1000.0 / (hoursOld + 1.0)
+                    val engagement = (echo.likeCount * 5.0) + (echo.commentCount * 10.0)
+                    val bonus = if (location != null && echo.latitude != null && echo.longitude != null) {
+                        val d = LocationUtils.calculateDistance(location.latitude, location.longitude, echo.latitude, echo.longitude)
+                        if (d < 1000) 50.0 else if (d < 5000) 20.0 else 0.0
+                    } else 0.0
+                    recency + engagement + bonus
+                }.take(15)
+                _forYouEchos.value = ranked
+                
+                // Also update the general feed with fresh data
+                _echos.value = (list + _echos.value).distinctBy { it.id }.sortedByDescending { it.createdAt }
+            }
+            _isLoadingForYou.value = false
+            _isRefreshingForYou.value = false
+        }
+    }
+
+    fun refreshAllExplore(location: EchoLocation? = null) {
+        refreshForYouRanked(location)
+        refreshFollowing()
+        refreshTrending()
+        refreshRecent()
+    }
+
     fun clearSession() {
-        // Reset in-memory list and reload from local file (public data)
+        // Delete local cache file
+        if (file.exists()) {
+            file.delete()
+        }
+        // Reset in-memory list
+        _echos.value = emptyList()
+        _followingEchos.value = emptyList()
+        _trendingEchos.value = emptyList()
+        _recentEchos.value = emptyList()
+        _forYouEchos.value = emptyList()
+        
+        // Reload default mock data if needed or stay empty until next sync
         loadEchos()
         syncWithCloud()
     }

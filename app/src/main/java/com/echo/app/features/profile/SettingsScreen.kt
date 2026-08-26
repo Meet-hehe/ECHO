@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.echo.app.data.AuthRepository
 import com.echo.app.data.EchoRepository
+import com.echo.app.data.UserProfileRepository
 import com.echo.app.notifications.PushNotificationManager
 import com.echo.app.ui.theme.Border
 import com.echo.app.ui.theme.SurfaceSecondary
@@ -33,11 +34,72 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     onBack: () -> Unit,
     onLogout: () -> Unit,
-    onEditProfileClick: () -> Unit
+    onEditProfileClick: () -> Unit,
+    onBlockedUsersClick: () -> Unit,
+    onNotificationPrefsClick: () -> Unit,
+    onFollowRequestsClick: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val authRepository = remember { AuthRepository() }
+    val userProfileRepository = remember { UserProfileRepository.getInstance() }
+    val userProfile by userProfileRepository.userProfile.collectAsState()
+    
+    var showLogoutDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var isDeleting by remember { mutableStateOf(false) }
+
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text("Log Out?") },
+            text = { Text("Are you sure you want to log out of ECHO?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLogoutDialog = false
+                    scope.launch {
+                        authRepository.signOut(context)
+                        onLogout()
+                    }
+                }) { Text("Log Out") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeleting) showDeleteDialog = false },
+            title = { Text("Delete Account?", color = MaterialTheme.colorScheme.error) },
+            text = { Text("This action is permanent and will delete all your echos, profile, and data. You cannot undo this.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isDeleting = true
+                        scope.launch {
+                            val result = userProfileRepository.deleteAccount(context)
+                            if (result.isSuccess) {
+                                onLogout() // Effectively same as logout but after deletion
+                            } else {
+                                isDeleting = false
+                                // Handle error
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    enabled = !isDeleting
+                ) {
+                    if (isDeleting) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else Text("Delete Permanently")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }, enabled = !isDeleting) { Text("Cancel") }
+            }
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -58,6 +120,7 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
@@ -65,76 +128,58 @@ fun SettingsScreen(
         ) {
             SettingsSection("ACCOUNT") {
                 SettingsRow(Icons.Default.Person, "Edit Profile", onClick = onEditProfileClick)
-                SettingsRow(Icons.Default.AlternateEmail, "Username")
-                SettingsRow(Icons.Default.PhotoCamera, "Profile Photo")
+                SettingsRow(Icons.Default.Group, "Follow Requests", onClick = onFollowRequestsClick)
+                SettingsRow(Icons.Default.AlternateEmail, "Account Information", value = userProfile?.username)
+            }
+
+            SettingsSection("PRIVACY & SAFETY") {
+                SettingsToggleRow(
+                    icon = Icons.Default.Lock,
+                    title = "Private Account",
+                    checked = userProfile?.isPrivate ?: false,
+                    onCheckedChange = { 
+                        scope.launch { userProfileRepository.updatePrivacy(it) }
+                    }
+                )
+                SettingsRow(Icons.Default.Block, "Blocked Users", onClick = onBlockedUsersClick)
+            }
+
+            SettingsSection("NOTIFICATIONS") {
+                SettingsRow(Icons.Default.Notifications, "Notification Preferences", onClick = onNotificationPrefsClick)
             }
 
             SettingsSection("APP") {
-                SettingsRow(Icons.Default.Palette, "Appearance")
-                SettingsToggleRow(Icons.Default.Notifications, "Notifications", true)
-                SettingsToggleRow(Icons.Default.LocationOn, "Location", true)
-                SettingsRow(Icons.Default.MusicNote, "Music")
-            }
-
-            SettingsSection("PRIVACY") {
-                SettingsRow(Icons.Default.Visibility, "Profile Visibility")
-                SettingsRow(Icons.Default.Lock, "Location Privacy")
-            }
-
-            SettingsSection("ABOUT") {
-                SettingsRow(Icons.Default.Info, "About ECHO")
-                SettingsRow(Icons.Default.SystemUpdate, "Version", "1.0.0", showArrow = false)
-            }
-
-            SettingsSection("DEVELOPMENT") {
-                SettingsRow(
-                    icon = Icons.Default.Send,
-                    title = "Send Test Push Notification",
-                    onClick = {
-                        scope.launch {
-                            PushNotificationManager.sendTestPushNotification()
-                        }
+                SettingsRow(Icons.Default.LocationOn, "Location Preferences", onClick = {
+                    // Logic to open app settings
+                    val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = android.net.Uri.fromParts("package", context.packageName, null)
                     }
-                )
-                SettingsRow(
-                    icon = Icons.Default.Link,
-                    title = "Send Deep Link Push (Echo Detail)",
-                    onClick = {
-                        scope.launch {
-                            PushNotificationManager.sendTestPushNotification(
-                                title = "New Echo!",
-                                body = "Someone posted a new echo near you.",
-                                data = mapOf(
-                                    "type" to "new_echo",
-                                    "echo_id" to "0fb2bf69-d855-49dd-b945-a63351b76df6"
-                                )
-                            )
-                        }
-                    }
-                )
+                    context.startActivity(intent)
+                })
+                SettingsRow(Icons.Default.Info, "About ECHO", value = "v1.0.0")
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Button(
-                onClick = {
-                    scope.launch {
-                        authRepository.signOut()
-                        // Clear repository session state
-                        EchoRepository.getInstance(context).clearSession()
-                        onLogout()
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.1f),
-                    contentColor = MaterialTheme.colorScheme.error
-                )
-            ) {
-                Text("Log Out", fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = { showLogoutDialog = true },
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SurfaceSecondary,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Log Out", fontWeight = FontWeight.Bold)
+                }
+
+                TextButton(
+                    onClick = { showDeleteDialog = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Delete Account", color = MaterialTheme.colorScheme.error.copy(alpha = 0.7f))
+                }
             }
             
             Spacer(modifier = Modifier.height(32.dp))
@@ -196,9 +241,9 @@ fun SettingsRow(
 fun SettingsToggleRow(
     icon: ImageVector,
     title: String,
-    initialValue: Boolean
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
 ) {
-    var checked by remember { mutableStateOf(initialValue) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -210,7 +255,7 @@ fun SettingsToggleRow(
         Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         Switch(
             checked = checked,
-            onCheckedChange = { checked = it },
+            onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = MaterialTheme.colorScheme.primary

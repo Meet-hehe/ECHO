@@ -35,7 +35,7 @@ data class EchoLocation(
 class LocationRepository(private val context: Context) {
     private val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
     private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-    private val userProfileRepository = UserProfileRepository()
+    private val userProfileRepository = UserProfileRepository.getInstance()
     
     private val _currentLocationState = MutableStateFlow<LocationState>(LocationState.Loading)
     val currentLocationState: StateFlow<LocationState> = _currentLocationState.asStateFlow()
@@ -49,7 +49,8 @@ class LocationRepository(private val context: Context) {
     suspend fun fetchCurrentLocation() {
         _currentLocationState.value = LocationState.Loading
         
-        Log.d("LocationRepo", "Starting location fetch...")
+        // Log.d silenced
+
         
         if (!isLocationEnabled()) {
             Log.w("LocationRepo", "Location services are disabled")
@@ -59,7 +60,8 @@ class LocationRepository(private val context: Context) {
 
         try {
             // 1. Try to get a high accuracy location first (15s timeout)
-            Log.d("LocationRepo", "Requesting fresh HIGH_ACCURACY location...")
+            // Log.d silenced
+
             var location: Location? = withTimeoutOrNull(15000) {
                 fusedLocationClient.getCurrentLocation(
                     Priority.PRIORITY_HIGH_ACCURACY,
